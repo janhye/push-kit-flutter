@@ -1,4 +1,4 @@
-group = "com.example.push_kit_android"
+group = "com.chinasky.pushkit.android"
 version = "1.0-SNAPSHOT"
 
 buildscript {
@@ -27,7 +27,7 @@ plugins {
 }
 
 android {
-    namespace = "com.example.push_kit_android"
+    namespace = "com.chinasky.pushkit.android"
 
     compileSdk = 36
 
@@ -50,7 +50,8 @@ android {
     }
 
     defaultConfig {
-        minSdk = 24
+        minSdk = 26
+        consumerProguardFiles("consumer-rules.pro")
     }
 
     testOptions {
@@ -71,6 +72,9 @@ android {
 }
 
 dependencies {
+    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("com.google.firebase:firebase-messaging:24.1.1")
+    implementation("com.google.android.gms:play-services-base:18.6.0")
     testImplementation("org.jetbrains.kotlin:kotlin-test")
     testImplementation("org.mockito:mockito-core:5.0.0")
 }
