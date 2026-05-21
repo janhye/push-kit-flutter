@@ -158,7 +158,7 @@ internal class PushEventStreamHandler(
     }
 
     fun emit(payload: Any?) {
-        handler.post { sink?.success(payload) }
+        handler.post { sink?.success(payload.toFlutterCodecValue()) }
     }
 }
 
@@ -171,6 +171,39 @@ internal fun Bundle?.toPushPayload(): Map<String, Any?> {
         payload[key] = get(key)
     }
     return payload
+}
+
+internal fun Any?.toFlutterCodecValue(): Any? {
+    return when (this) {
+        null,
+        is Boolean,
+        is Int,
+        is Long,
+        is Double,
+        is String,
+        is ByteArray,
+        -> this
+        is Float -> toDouble()
+        is Short -> toInt()
+        is Byte -> toInt()
+        is CharSequence -> toString()
+        is Char -> toString()
+        is Bundle -> toPushPayload().mapValues { (_, value) -> value.toFlutterCodecValue() }
+        is Map<*, *> ->
+            entries.associate { entry ->
+                entry.key.toString() to entry.value.toFlutterCodecValue()
+            }
+        is Iterable<*> -> map { item -> item.toFlutterCodecValue() }
+        is Array<*> -> map { item -> item.toFlutterCodecValue() }
+        is IntArray -> map { item -> item }
+        is LongArray -> map { item -> item }
+        is DoubleArray -> map { item -> item }
+        is FloatArray -> map { item -> item.toDouble() }
+        is BooleanArray -> map { item -> item }
+        is ShortArray -> map { item -> item.toInt() }
+        is CharArray -> concatToString()
+        else -> toString()
+    }
 }
 
 internal fun Map<String, Any?>.looksLikePushTap(): Boolean {
