@@ -7,6 +7,7 @@ environment:
 workspace:
   - apps/cdessert_app
   - packages/push_kit
+  - packages/push_kit_app_support
   - packages/push_kit_platform_interface
   - packages/push_kit_android
   - packages/push_kit_ios
