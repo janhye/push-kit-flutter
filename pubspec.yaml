@@ -1,11 +1,10 @@
-name: cdessert_workspace
+name: push_kit_workspace
 publish_to: none
 
 environment:
   sdk: ^3.11.4
 
 workspace:
-  - apps/cdessert_app
   - packages/push_kit
   - packages/push_kit_app_support
   - packages/push_kit_platform_interface
