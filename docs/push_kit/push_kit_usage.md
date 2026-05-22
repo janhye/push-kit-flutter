@@ -59,10 +59,10 @@ import 'dart:io';
 import 'package:push_kit/push_kit.dart';
 import 'package:push_kit/push_kit_support.dart';
 
-class AppPushService extends PushKitAppSupportService {
+class AppPushService extends PushKitSupportService {
   AppPushService._()
     : super(
-        config: PushKitAppSupportConfig(
+        config: PushKitSupportConfig(
           backendClient: PushBackendClient(
             config: PushBackendConfig.fromEnvironment(
               fallbackAppId: 'com.example.app',
@@ -92,7 +92,7 @@ class AppPushService extends PushKitAppSupportService {
 
 这里的职责建议继续保持很薄：
 
-- `PushKitAppSupportService` 负责权限、token、installation、事件回传
+- `PushKitSupportService` 负责权限、token、installation、事件回传
 - app 自己的 `AppPushService` 只负责组装配置和承接业务钩子
 
 ### 步骤 3：应用启动时初始化

@@ -8,8 +8,8 @@ typedef PushStringValueProvider = String? Function();
 typedef PushForegroundMessageHandler =
     FutureOr<void> Function(PushMessage message);
 
-class PushKitAppSupportConfig {
-  PushKitAppSupportConfig({
+class PushKitSupportConfig {
+  PushKitSupportConfig({
     required this.backendClient,
     this.currentUserIdProvider,
     this.appVersionProvider,

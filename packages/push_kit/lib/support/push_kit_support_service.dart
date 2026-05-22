@@ -7,11 +7,11 @@ import 'package:push_kit/push_kit.dart';
 import 'package:sp_util/sp_util.dart';
 
 import 'push_backend_client.dart';
-import 'push_kit_app_support_config.dart';
+import 'push_kit_support_config.dart';
 
-class PushKitAppSupportService extends ChangeNotifier
+class PushKitSupportService extends ChangeNotifier
     with WidgetsBindingObserver {
-  PushKitAppSupportService({required this.config, PushKit? pushKit})
+  PushKitSupportService({required this.config, PushKit? pushKit})
     : _pushKit = pushKit ?? PushKit.instance,
       _backendClient = config.backendClient;
 
@@ -31,7 +31,7 @@ class PushKitAppSupportService extends ChangeNotifier
   static const String _storagePendingDeactivateUserId =
       'push.pending_deactivate_user_id';
 
-  final PushKitAppSupportConfig config;
+  final PushKitSupportConfig config;
   final PushKit _pushKit;
   final PushBackendClient _backendClient;
   final List<String> _eventLog = <String>[];
