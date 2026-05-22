@@ -1,6 +1,6 @@
 name: push_kit
 description: App-facing federated push facade for APNs and Android providers.
-version: 0.2.0
+version: 0.3.0
 publish_to: none
 
 environment:
