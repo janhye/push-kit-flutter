@@ -1,6 +1,6 @@
 name: push_kit
 description: App-facing federated push facade for APNs and Android providers.
-version: 0.1.0
+version: 0.2.0
 publish_to: none
 
 environment:
@@ -12,12 +12,14 @@ resolution: workspace
 dependencies:
   flutter:
     sdk: flutter
+  http: ^1.5.0
   push_kit_android:
     path: ../push_kit_android
   push_kit_ios:
     path: ../push_kit_ios
   push_kit_platform_interface:
     path: ../push_kit_platform_interface
+  sp_util: ^2.0.3
 
 dev_dependencies:
   flutter_test:

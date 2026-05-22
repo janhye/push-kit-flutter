@@ -2,6 +2,13 @@
 
 这份文档给其他 app 接入当前仓库的推送能力时使用。
 
+当前推荐形态是：
+
+- 只依赖一个 package：`push_kit`
+- 按需引入两个入口：
+  `push_kit.dart` 负责底层推送能力
+  `push_kit_support.dart` 负责通用接入流程
+
 ## 先理解分层
 
 ### 1. `push_kit`
@@ -14,9 +21,9 @@
 - 点击流
 - 平台状态查询
 
-### 2. `push_kit_app_support`
+### 2. `push_kit_support`
 
-二层接入包，统一通用流程：
+同一个 `push_kit` package 里的 support 入口，统一通用流程：
 
 - 首次启动自动申请权限
 - App 恢复前台后刷新状态
@@ -40,8 +47,9 @@
 ```yaml
 dependencies:
   push_kit: ^0.1.0
-  push_kit_app_support: ^0.1.0
 ```
+
+如果你只想拿到底层 token、消息流、点击流，也只需要这一个依赖。
 
 ### 步骤 2：创建 app 自己的 PushService
 
@@ -49,7 +57,7 @@ dependencies:
 import 'dart:io';
 
 import 'package:push_kit/push_kit.dart';
-import 'package:push_kit_app_support/push_kit_app_support.dart';
+import 'package:push_kit/push_kit_support.dart';
 
 class AppPushService extends PushKitAppSupportService {
   AppPushService._()
@@ -82,6 +90,11 @@ class AppPushService extends PushKitAppSupportService {
 }
 ```
 
+这里的职责建议继续保持很薄：
+
+- `PushKitAppSupportService` 负责权限、token、installation、事件回传
+- app 自己的 `AppPushService` 只负责组装配置和承接业务钩子
+
 ### 步骤 3：应用启动时初始化
 
 ```dart
@@ -109,7 +122,7 @@ await AppPushService.instance.deactivateCurrentInstallation(
 
 `cdessert_app` 已经按上面方式收口：
 
-- 通用逻辑在 `packages/push_kit_app_support`
+- 通用逻辑现在建议放在 `packages/push_kit/lib/support`
 - app 自己的薄封装在 [push_kit_service.dart](/Users/tan/Projects/cdessert/apps/cdessert_app/lib/services/push_kit_service.dart)
 
 它的 app 侧配置包括：
@@ -119,7 +132,7 @@ await AppPushService.instance.deactivateCurrentInstallation(
 - 当前登录用户来自 `UtilManager.userInfo`
 - Android 前台消息使用 `EasyLoading.showToast(...)`
 
-## 哪些逻辑不要直接塞进 `push_kit`
+## 哪些逻辑不要直接塞进 `push_kit.dart`
 
 - 自动弹 toast
 - 跳转消息详情页
@@ -127,7 +140,7 @@ await AppPushService.instance.deactivateCurrentInstallation(
 - 读取具体 app 的登录态
 - 绑定具体文案、多语言、埋点
 
-这些应该放在 `push_kit_app_support` 或 app 本身。
+这些应该放在 `push_kit_support.dart` 对应的 support 层或 app 本身。
 
 ## 什么时候只用 `push_kit`
 
@@ -137,5 +150,4 @@ await AppPushService.instance.deactivateCurrentInstallation(
 - 自己有独立的 token 注册流程
 - 想完全自定义权限申请和前台提示
 
-那就直接依赖 `push_kit`，不要接 `push_kit_app_support`。
-
+那就直接依赖 `push_kit`，只 import `push_kit.dart`，不要引入 `push_kit_support.dart`。

@@ -1,4 +1,6 @@
-import 'package:dio/dio.dart';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
 
 class PushBackendConfig {
   PushBackendConfig({required this.baseUrl, required this.appId});
@@ -36,19 +38,8 @@ class PushBackendConfig {
 }
 
 class PushBackendClient {
-  PushBackendClient({required this.config, Dio? dio})
-    : _dio =
-          dio ??
-          Dio(
-            BaseOptions(
-              connectTimeout: const Duration(seconds: 15),
-              receiveTimeout: const Duration(seconds: 20),
-              headers: const <String, String>{
-                'Accept': 'application/json',
-                'Content-Type': 'application/json',
-              },
-            ),
-          );
+  PushBackendClient({required this.config, http.Client? client})
+    : _client = client ?? http.Client();
 
   static const String upsertInstallationPath = '/v1/push/installations/upsert';
   static const String syncInstallationStatusPath =
@@ -59,49 +50,63 @@ class PushBackendClient {
   static const String openEventPath = '/v1/push/events/open';
 
   final PushBackendConfig config;
-  final Dio _dio;
+  final http.Client _client;
 
   Future<Map<String, dynamic>> post(
     String path,
     Map<String, Object?> payload,
   ) async {
-    final String url = config.resolveUrl(path);
+    final Uri url = Uri.parse(config.resolveUrl(path));
+    http.Response response;
     try {
-      final Response<dynamic> response = await _dio.post<dynamic>(
-        url,
-        data: payload,
-      );
-      final Map<String, dynamic> body = _normalizeResponseBody(response.data);
-      final Object? code = body['code'];
-      if (response.statusCode != 200 || code != 0) {
-        throw PushBackendClientException(
-          message:
-              body['message']?.toString() ?? 'Push backend request failed.',
-          code: code?.toString(),
-          details: body,
-        );
-      }
-      return body;
+      response = await _client
+          .post(
+            url,
+            headers: const <String, String>{
+              'Accept': 'application/json',
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode(payload),
+          )
+          .timeout(const Duration(seconds: 20));
     } on PushBackendClientException {
       rethrow;
-    } on DioException catch (error) {
+    } on Exception catch (error) {
       throw PushBackendClientException(
-        message: error.message ?? 'Push backend request failed.',
-        code: error.response?.statusCode?.toString(),
-        details: error.response?.data,
+        message: error.toString(),
+        code: 'request_failed',
       );
     }
+
+    final Map<String, dynamic> body = _normalizeResponseBody(response.body);
+    final Object? code = body['code'];
+    if (response.statusCode != 200 || code != 0) {
+      throw PushBackendClientException(
+        message: body['message']?.toString() ?? 'Push backend request failed.',
+        code: code?.toString() ?? response.statusCode.toString(),
+        details: body.isEmpty ? response.body : body,
+      );
+    }
+    return body;
   }
 
-  Map<String, dynamic> _normalizeResponseBody(dynamic data) {
-    if (data is Map<String, dynamic>) {
-      return data;
+  Map<String, dynamic> _normalizeResponseBody(String body) {
+    if (body.trim().isEmpty) {
+      return <String, dynamic>{};
     }
-    if (data is Map) {
-      return data.map<String, dynamic>(
-        (dynamic key, dynamic value) =>
-            MapEntry(key.toString(), value as dynamic),
-      );
+
+    try {
+      final Object? decoded = jsonDecode(body);
+      if (decoded is Map<String, dynamic>) {
+        return decoded;
+      }
+      if (decoded is Map) {
+        return decoded.map<String, dynamic>(
+          (Object? key, Object? value) => MapEntry(key.toString(), value),
+        );
+      }
+    } on FormatException {
+      return <String, dynamic>{};
     }
     return <String, dynamic>{};
   }
