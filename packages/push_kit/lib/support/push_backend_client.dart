@@ -1,9 +1,12 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 typedef PushBackendTokenProvider = String? Function();
 typedef PushBackendValueProvider = String? Function();
+typedef PushBackendLogWriter = void Function(String message);
+typedef PushBackendLoggingEnabledProvider = bool Function();
 
 class PushBackendConfig {
   PushBackendConfig({
@@ -118,8 +121,16 @@ class PushBackendConfig {
 }
 
 class PushBackendClient {
-  PushBackendClient({required this.config, http.Client? client})
-    : _client = client ?? http.Client();
+  PushBackendClient({
+    required this.config,
+    http.Client? client,
+    PushBackendLogWriter? logger,
+    bool enableLogging = false,
+    PushBackendLoggingEnabledProvider? loggingEnabledProvider,
+  }) : _client = client ?? http.Client(),
+       _logger = logger,
+       _enableLogging = enableLogging,
+       _loggingEnabledProvider = loggingEnabledProvider;
 
   static const String upsertInstallationPath = '/installations/upsert';
   static const String syncInstallationStatusPath = '/installations/status';
@@ -129,6 +140,9 @@ class PushBackendClient {
 
   final PushBackendConfig config;
   final http.Client _client;
+  final PushBackendLogWriter? _logger;
+  final bool _enableLogging;
+  final PushBackendLoggingEnabledProvider? _loggingEnabledProvider;
 
   Future<Map<String, dynamic>> post(
     String path,
@@ -136,22 +150,21 @@ class PushBackendClient {
   ) async {
     final Uri url = Uri.parse(config.resolveScopedUrl(path));
     final String bearerToken = config.resolveBearerToken();
+    final Map<String, String> headers = <String, String>{
+      'Accept': 'application/json',
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer $bearerToken',
+    };
+    _logRequest(method: 'POST', url: url, headers: headers, body: payload);
     http.Response response;
     try {
       response = await _client
-          .post(
-            url,
-            headers: <String, String>{
-              'Accept': 'application/json',
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $bearerToken',
-            },
-            body: jsonEncode(payload),
-          )
+          .post(url, headers: headers, body: jsonEncode(payload))
           .timeout(const Duration(seconds: 20));
     } on PushBackendClientException {
       rethrow;
     } on Exception catch (error) {
+      _logFailure(method: 'POST', url: url, error: error);
       throw PushBackendClientException(
         message: error.toString(),
         code: 'request_failed',
@@ -159,6 +172,12 @@ class PushBackendClient {
     }
 
     final Map<String, dynamic> body = _normalizeResponseBody(response.body);
+    _logResponse(
+      method: 'POST',
+      url: url,
+      statusCode: response.statusCode,
+      body: body.isEmpty ? response.body : body,
+    );
     final Object? code = body['code'];
     if (response.statusCode != 200 || code != 0) {
       throw PushBackendClientException(
@@ -189,6 +208,124 @@ class PushBackendClient {
       return <String, dynamic>{};
     }
     return <String, dynamic>{};
+  }
+
+  void _logRequest({
+    required String method,
+    required Uri url,
+    required Map<String, String> headers,
+    required Object? body,
+  }) {
+    _writeLog(
+      '[push_kit][http] request'
+      '\n  method: $method'
+      '\n  url: $url'
+      '\n  headers: ${_formatJson(_sanitizeForLogging(headers))}'
+      '\n  body: ${_formatJson(_sanitizeForLogging(body))}',
+    );
+  }
+
+  void _logResponse({
+    required String method,
+    required Uri url,
+    required int statusCode,
+    required Object? body,
+  }) {
+    _writeLog(
+      '[push_kit][http] response'
+      '\n  method: $method'
+      '\n  url: $url'
+      '\n  status: $statusCode'
+      '\n  body: ${_formatJson(_sanitizeForLogging(body))}',
+    );
+  }
+
+  void _logFailure({
+    required String method,
+    required Uri url,
+    required Object error,
+  }) {
+    _writeLog(
+      '[push_kit][http] failure'
+      '\n  method: $method'
+      '\n  url: $url'
+      '\n  error: $error',
+    );
+  }
+
+  void _writeLog(String message) {
+    if (!_isLoggingEnabled) {
+      return;
+    }
+    final PushBackendLogWriter? writer = _logger;
+    if (writer != null) {
+      writer(message);
+      return;
+    }
+    debugPrint(message);
+  }
+
+  bool get _isLoggingEnabled =>
+      _loggingEnabledProvider?.call() ?? _enableLogging;
+
+  Object? _sanitizeForLogging(Object? value, {String? key}) {
+    if (value is Map) {
+      return value.map<String, Object?>((Object? mapKey, Object? mapValue) {
+        final String normalizedKey = mapKey.toString();
+        return MapEntry(
+          normalizedKey,
+          _sanitizeForLogging(mapValue, key: normalizedKey),
+        );
+      });
+    }
+    if (value is List) {
+      return value
+          .map<Object?>((Object? item) => _sanitizeForLogging(item))
+          .toList(growable: false);
+    }
+    if (_shouldRedactKey(key) && value != null) {
+      return _maskSensitiveValue(value.toString());
+    }
+    return value;
+  }
+
+  bool _shouldRedactKey(String? key) {
+    if (key == null) {
+      return false;
+    }
+    switch (key.toLowerCase()) {
+      case 'authorization':
+      case 'token':
+      case 'push_token':
+      case 'access_token':
+      case 'bearer_token':
+        return true;
+    }
+    return false;
+  }
+
+  String _maskSensitiveValue(String value) {
+    if (value.isEmpty) {
+      return value;
+    }
+    if (value.length <= 8) {
+      return '***';
+    }
+    return '${value.substring(0, 4)}***${value.substring(value.length - 4)}';
+  }
+
+  String _formatJson(Object? value) {
+    if (value == null) {
+      return 'null';
+    }
+    if (value is String) {
+      return value;
+    }
+    try {
+      return const JsonEncoder.withIndent('  ').convert(value);
+    } on JsonUnsupportedObjectError {
+      return value.toString();
+    }
   }
 }
 

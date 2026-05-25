@@ -81,6 +81,7 @@ PUSH_SERVICE_INGEST_TOKEN
 ```dart
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:push_kit/push_kit.dart';
 import 'package:push_kit/push_kit_support.dart';
 
@@ -95,6 +96,7 @@ class AppPushService extends PushKitSupportService {
               defaultBaseUrl: 'https://push.example.com',
               defaultBearerToken: 'replace-with-ingest-token',
             ),
+            enableLogging: kDebugMode,
           ),
           installationIdPrefix: 'example-app',
           currentUserIdProvider: () => Session.currentUserId,
@@ -125,6 +127,7 @@ class PushServiceAuthStore {
   String? tenantId;
   String? appId;
   String? ingestToken;
+  bool enablePushApiLog = false;
 }
 
 class AppPushService extends PushKitSupportService {
@@ -139,6 +142,7 @@ class AppPushService extends PushKitSupportService {
               appIdProvider: () => authStore.appId,
               bearerTokenProvider: () => authStore.ingestToken,
             ),
+            loggingEnabledProvider: () => authStore.enablePushApiLog,
           ),
         ),
       );
@@ -223,20 +227,6 @@ await AppPushService.instance.deactivateCurrentInstallation(
 
 - 退出登录时 `reason` 必须使用 `logout`
 - token 失效场景才使用 `token_invalid`
-
-## 当前 `cdessert_app` 的做法
-
-`cdessert_app` 已经按上面方式收口：
-
-- 通用逻辑现在建议放在 `packages/push_kit/lib/support`
-- app 自己的薄封装在 [push_kit_service.dart](/Users/tan/Projects/cdessert/apps/cdessert_app/lib/services/push_kit_service.dart)
-
-它的 app 侧配置包括：
-
-- installation id 前缀：`cdessert`
-- 默认后端地址：`http://192.168.100.99:8080`
-- 当前登录用户来自 `UtilManager.userInfo`
-- Android 前台消息使用 `EasyLoading.showToast(...)`
 
 ## `push_kit_support` 负责哪些后端接口
 
