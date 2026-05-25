@@ -2,26 +2,48 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+typedef PushBackendTokenProvider = String? Function();
+
 class PushBackendConfig {
-  PushBackendConfig({required this.baseUrl, required this.appId});
+  PushBackendConfig({
+    required this.baseUrl,
+    required this.tenantId,
+    required this.appId,
+    this.bearerTokenProvider,
+  });
 
   factory PushBackendConfig.fromEnvironment({
+    required String fallbackTenantId,
     required String fallbackAppId,
     String defaultBaseUrl = '',
+    String? defaultBearerToken,
   }) {
     const String envBaseUrl = String.fromEnvironment('PUSH_SERVICE_BASE_URL');
+    const String envTenantId = String.fromEnvironment('PUSH_SERVICE_TENANT_ID');
     const String envAppId = String.fromEnvironment('PUSH_SERVICE_APP_ID');
+    const String envBearerToken = String.fromEnvironment(
+      'PUSH_SERVICE_INGEST_TOKEN',
+    );
+    final String? resolvedBearerToken = envBearerToken.isNotEmpty
+        ? envBearerToken
+        : _normalizeNullable(defaultBearerToken);
 
     return PushBackendConfig(
       baseUrl: envBaseUrl.isNotEmpty ? envBaseUrl : defaultBaseUrl,
+      tenantId: envTenantId.isNotEmpty ? envTenantId : fallbackTenantId,
       appId: envAppId.isNotEmpty ? envAppId : fallbackAppId,
+      bearerTokenProvider: resolvedBearerToken == null
+          ? null
+          : () => resolvedBearerToken,
     );
   }
 
   final String baseUrl;
+  final String tenantId;
   final String appId;
+  final PushBackendTokenProvider? bearerTokenProvider;
 
-  String resolveUrl(String path) {
+  String resolveScopedUrl(String path) {
     final String normalizedBaseUrl = baseUrl.trim();
     if (normalizedBaseUrl.isEmpty) {
       throw const PushBackendClientException(
@@ -29,11 +51,38 @@ class PushBackendConfig {
         code: 'missing_base_url',
       );
     }
+    final String normalizedTenantId = tenantId.trim();
+    if (normalizedTenantId.isEmpty) {
+      throw const PushBackendClientException(
+        message: 'Push backend tenant ID is empty.',
+        code: 'missing_tenant_id',
+      );
+    }
+    final String normalizedAppId = appId.trim();
+    if (normalizedAppId.isEmpty) {
+      throw const PushBackendClientException(
+        message: 'Push backend app ID is empty.',
+        code: 'missing_app_id',
+      );
+    }
 
     final String trimmedBase = normalizedBaseUrl.endsWith('/')
         ? normalizedBaseUrl.substring(0, normalizedBaseUrl.length - 1)
         : normalizedBaseUrl;
-    return '$trimmedBase$path';
+    return '$trimmedBase'
+        '/v1/tenants/${Uri.encodeComponent(normalizedTenantId)}'
+        '/apps/${Uri.encodeComponent(normalizedAppId)}$path';
+  }
+
+  String resolveBearerToken() {
+    final String? token = _normalizeNullable(bearerTokenProvider?.call());
+    if (token == null) {
+      throw const PushBackendClientException(
+        message: 'Push backend Bearer token is empty.',
+        code: 'missing_bearer_token',
+      );
+    }
+    return token;
   }
 }
 
@@ -41,13 +90,11 @@ class PushBackendClient {
   PushBackendClient({required this.config, http.Client? client})
     : _client = client ?? http.Client();
 
-  static const String upsertInstallationPath = '/v1/push/installations/upsert';
-  static const String syncInstallationStatusPath =
-      '/v1/push/installations/status';
-  static const String deactivateInstallationPath =
-      '/v1/push/installations/deactivate';
-  static const String deliveredEventPath = '/v1/push/events/delivered';
-  static const String openEventPath = '/v1/push/events/open';
+  static const String upsertInstallationPath = '/installations/upsert';
+  static const String syncInstallationStatusPath = '/installations/status';
+  static const String deactivateInstallationPath = '/installations/deactivate';
+  static const String deliveredEventPath = '/events/delivered';
+  static const String openEventPath = '/events/open';
 
   final PushBackendConfig config;
   final http.Client _client;
@@ -56,15 +103,17 @@ class PushBackendClient {
     String path,
     Map<String, Object?> payload,
   ) async {
-    final Uri url = Uri.parse(config.resolveUrl(path));
+    final Uri url = Uri.parse(config.resolveScopedUrl(path));
+    final String bearerToken = config.resolveBearerToken();
     http.Response response;
     try {
       response = await _client
           .post(
             url,
-            headers: const <String, String>{
+            headers: <String, String>{
               'Accept': 'application/json',
               'Content-Type': 'application/json',
+              'Authorization': 'Bearer $bearerToken',
             },
             body: jsonEncode(payload),
           )
@@ -110,6 +159,14 @@ class PushBackendClient {
     }
     return <String, dynamic>{};
   }
+}
+
+String? _normalizeNullable(Object? value) {
+  final String? normalized = value?.toString().trim();
+  if (normalized == null || normalized.isEmpty) {
+    return null;
+  }
+  return normalized;
 }
 
 class PushBackendClientException implements Exception {

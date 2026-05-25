@@ -8,15 +8,18 @@ void main() {
     final PushBackendClient client = PushBackendClient(
       config: PushBackendConfig(
         baseUrl: 'https://push.example.com',
+        tenantId: 'tenant_demo',
         appId: 'com.example.app',
+        bearerTokenProvider: () => 'ingest-token',
       ),
       client: MockClient((http.Request request) async {
         expect(
           request.url.toString(),
-          'https://push.example.com/v1/push/installations/upsert',
+          'https://push.example.com/v1/tenants/tenant_demo/apps/com.example.app/installations/upsert',
         );
         expect(request.method, 'POST');
         expect(request.headers['Content-Type'], 'application/json');
+        expect(request.headers['Authorization'], 'Bearer ingest-token');
         expect(request.body, contains('"user_id":"u_123"'));
         return http.Response('{"code":0,"message":"ok"}', 200);
       }),
@@ -34,7 +37,9 @@ void main() {
     final PushBackendClient client = PushBackendClient(
       config: PushBackendConfig(
         baseUrl: 'https://push.example.com',
+        tenantId: 'tenant_demo',
         appId: 'com.example.app',
+        bearerTokenProvider: () => 'ingest-token',
       ),
       client: MockClient((http.Request request) async {
         return http.Response('{"code":1001,"message":"bad request"}', 400);
@@ -58,6 +63,30 @@ void main() {
               'message',
               'bad request',
             ),
+      ),
+    );
+  });
+
+  test('backend client rejects missing bearer token for scoped api', () async {
+    final PushBackendClient client = PushBackendClient(
+      config: PushBackendConfig(
+        baseUrl: 'https://push.example.com',
+        tenantId: 'tenant_demo',
+        appId: 'com.example.app',
+      ),
+    );
+
+    expect(
+      () => client.post(
+        PushBackendClient.upsertInstallationPath,
+        <String, Object?>{'user_id': 'u_123'},
+      ),
+      throwsA(
+        isA<PushBackendClientException>().having(
+          (PushBackendClientException error) => error.code,
+          'code',
+          'missing_bearer_token',
+        ),
       ),
     );
   });

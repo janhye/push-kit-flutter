@@ -9,8 +9,7 @@ import 'package:sp_util/sp_util.dart';
 import 'push_backend_client.dart';
 import 'push_kit_support_config.dart';
 
-class PushKitSupportService extends ChangeNotifier
-    with WidgetsBindingObserver {
+class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
   PushKitSupportService({required this.config, PushKit? pushKit})
     : _pushKit = pushKit ?? PushKit.instance,
       _backendClient = config.backendClient;
@@ -65,6 +64,7 @@ class PushKitSupportService extends ChangeNotifier
   PushPermissionStatus get permissionStatus => _permissionStatus;
   PushKitException? get lastError => _lastError;
   String get installationId => _installationId ?? _ensureInstallationId();
+  String get tenantId => _backendClient.config.tenantId;
   String get appId => _backendClient.config.appId;
   String get pushBaseUrl => _backendClient.config.baseUrl;
   String get installationStatus => _readInstallationStatus();
@@ -178,7 +178,6 @@ class PushKitSupportService extends ChangeNotifier
     final String? userId = _currentUserId;
     final Map<String, Object?> payload = <String, Object?>{
       'installation_id': installationId,
-      'app_id': appId,
       'user_id': userId,
       'reason': reason,
       'deactivated_at': _nowIso8601(),
@@ -279,7 +278,6 @@ class PushKitSupportService extends ChangeNotifier
     try {
       await _backendClient
           .post(PushBackendClient.deliveredEventPath, <String, Object?>{
-            'app_id': appId,
             'installation_id': _ensureInstallationId(),
             'user_id': _currentUserId,
             'provider': provider,
@@ -312,7 +310,6 @@ class PushKitSupportService extends ChangeNotifier
     try {
       await _backendClient
           .post(PushBackendClient.openEventPath, <String, Object?>{
-            'app_id': appId,
             'installation_id': _ensureInstallationId(),
             'user_id': _currentUserId,
             'provider': provider,
@@ -449,7 +446,6 @@ class PushKitSupportService extends ChangeNotifier
       await _backendClient
           .post(PushBackendClient.deactivateInstallationPath, <String, Object?>{
             'installation_id': _ensureInstallationId(),
-            'app_id': appId,
             'user_id': userId,
             'reason': reason,
             'deactivated_at': _nowIso8601(),
@@ -472,7 +468,6 @@ class PushKitSupportService extends ChangeNotifier
   }) {
     return <String, Object?>{
       'installation_id': _ensureInstallationId(),
-      'app_id': appId,
       'user_id': userId,
       'app_version': config.appVersionProvider?.call(),
       'build_number': config.buildNumberProvider?.call(),

@@ -2,6 +2,10 @@
 
 本文档基于 [push_public_api.md](./push_public_api.md) 整理 App、业务后端、Push Service 与 Provider 之间的主要调用链路，帮助客户端、服务端接入方快速对齐接口使用时机与状态流转。
 
+文中默认使用：
+
+- `scoped_base_path = /v1/tenants/:tenant_id/apps/:app_id`
+
 ## 1. 参与角色
 
 - App：移动端应用，负责 installation 注册、状态同步、客户端事件上报
@@ -11,10 +15,12 @@
 
 ## 2. 总体原则
 
-- `app_id` 是所有数据与发送配置的隔离边界
+- `tenant_id + app_id` 是所有数据与发送配置的隔离边界
 - `installation_id` 是设备安装实例主键
-- App 侧 installation 生命周期接口允许匿名访问
-- 业务后端的消息创建与查询接口需要 `Authorization: Bearer <token>`
+- App 侧 installation 生命周期接口与客户端事件上报都需要携带 tenant-scoped ingest Bearer Token
+- 业务后端的消息创建与查询接口需要 `Authorization: Bearer <token>`，并命中对应 `tenant_id + app_id`
+- 这些 Bearer Token 推荐通过 `push-admin` 的 `POST /admin/api/tenants/:tenant_id/api-keys` 生成，并按用途拆分 scope
+- scoped 路径请求体不再接受 `app_id`
 - `push_token = null` 是合法状态，表示当前 installation 暂时不可接收推送，但 installation 仍然有效
 
 ## 3. App 侧调用流程
@@ -30,22 +36,22 @@
 
 调用接口：
 
-- `POST /v1/push/installations/upsert`
+- `POST <scoped_base_path>/installations/upsert`
 
 关键点：
 
 - 即使当前没有可用 token，也应上报 installation 当前状态
 - `platform`、`permission_status`、`support_status`、`installation_status`、`last_seen_at` 是关键必填字段
 - 如果用户已经登录，可以同时上报 `user_id`
-- 如果 token 已刷新，应同时带上最新的 `push_token`、`token_status`、`token_updated_at`
+- 如果 token 已刷新，应同时带上最新的 `push_token`、`provider`、`token_status`、`token_updated_at`
 
 ```mermaid
 sequenceDiagram
     participant App as App
     participant API as Push Service API
 
-    App->>API: POST /v1/push/installations/upsert
-    Note over App,API: 上报 installation_id、app_id、platform、user_id、active_provider、push_token、permission_status、support_status、last_seen_at
+    App->>API: POST <scoped_base_path>/installations/upsert
+    Note over App,API: scoped 路径已提供 tenant_id 与 app_id；请求体上报 installation_id、platform、user_id、active_provider、push_token、permission_status、support_status、last_seen_at
     API-->>App: code=0, data.registered=true/false
     API-->>App: data.user_bound=true/false
     API-->>App: data.token_accepted=true/false
@@ -63,7 +69,7 @@ sequenceDiagram
 
 调用接口：
 
-- `POST /v1/push/installations/status`
+- `POST <scoped_base_path>/installations/status`
 
 关键点：
 
@@ -76,8 +82,8 @@ sequenceDiagram
     participant App as App
     participant API as Push Service API
 
-    App->>API: POST /v1/push/installations/status
-    Note over App,API: 上报 installation_id、app_id、user_id、active_provider、permission_status、support_status、installation_status、last_seen_at
+    App->>API: POST <scoped_base_path>/installations/status
+    Note over App,API: scoped 路径已提供 tenant_id 与 app_id；请求体上报 installation_id、user_id、active_provider、permission_status、support_status、installation_status、last_seen_at
     API-->>App: code=0, data.synced=true
 ```
 
@@ -87,25 +93,25 @@ sequenceDiagram
 
 - 登录后：调用 `upsert` 或 `status`，把最新 `user_id` 同步到服务端
 - 切换账号：优先调用 `upsert`，确保 installation 与新用户绑定关系落库
-- 退出登录：调用 `POST /v1/push/installations/deactivate`
+- 退出登录：调用 `POST <scoped_base_path>/installations/deactivate`
 
 停用接口：
 
-- `POST /v1/push/installations/deactivate`
+- `POST <scoped_base_path>/installations/deactivate`
 
 关键点：
 
-- `reason` 应使用文档约定值，如 `logout`、`permission_revoked`
-- 停用后 installation 不再接收任何消息
-- 服务端会处理 installation 停用、binding 清理和 token 状态更新
+- App 主动退出登录时，`reason` 应使用 `logout`
+- `reason=logout` 时，服务端会处理 installation 停用、binding 清理和 token 状态更新
+- `reason=token_invalid` 主要用于 token 失效处理；它只更新 token 状态，不等价于用户退出登录
 
 ```mermaid
 sequenceDiagram
     participant App as App
     participant API as Push Service API
 
-    App->>API: POST /v1/push/installations/deactivate
-    Note over App,API: 上报 installation_id、app_id、user_id、reason、deactivated_at
+    App->>API: POST <scoped_base_path>/installations/deactivate
+    Note over App,API: scoped 路径已提供 tenant_id 与 app_id；请求体上报 installation_id、user_id、reason、deactivated_at
     API-->>App: code=0, data.processed=true
     API-->>App: data.installation_deactivated=true
     API-->>App: data.binding_cleared=true
@@ -115,15 +121,15 @@ sequenceDiagram
 
 送达上报：
 
-- `POST /v1/push/events/delivered`
+- `POST <scoped_base_path>/events/delivered`
 
 打开上报：
 
-- `POST /v1/push/events/open`
+- `POST <scoped_base_path>/events/open`
 
 关键点：
 
-- `message_id`、`installation_id`、`app_id`、`provider` 是核心关联键
+- `message_id`、`installation_id`、`provider` 加上路径中的 `tenant_id + app_id` 是核心关联键
 - `raw_payload` 建议透传原始通知内容，便于排障
 - 服务端如果能定位到 delivery，会推进 delivery 与 message 聚合状态
 
@@ -132,9 +138,9 @@ sequenceDiagram
     participant App as App
     participant API as Push Service API
 
-    App->>API: POST /v1/push/events/delivered
+    App->>API: POST <scoped_base_path>/events/delivered
     API-->>App: code=0, data.accepted=true
-    App->>API: POST /v1/push/events/open
+    App->>API: POST <scoped_base_path>/events/open
     API-->>App: code=0, data.accepted=true
 ```
 
@@ -144,12 +150,14 @@ sequenceDiagram
 
 调用接口：
 
-- `POST /v1/push/messages`
+- `POST <scoped_base_path>/messages`
 
 关键点：
 
 - 需要 Bearer Token
+- 该 Token 至少要具备 `push:send`
 - `target.type` 仅支持 `user` 或 `installation`
+- `target.type=user` 时只传 `user_id`；`target.type=installation` 时只传 `installation_id`
 - 服务端成功接收后，会创建 `message`
 - 如果命中可投递 installation，会继续生成 `delivery`
 - 即使没有命中 installation，消息也可能仍以 `accepted` 成功返回，只是 `delivery_count = 0`
@@ -160,9 +168,9 @@ sequenceDiagram
     participant API as Push Service API
     participant Provider as Push Provider
 
-    Biz->>API: POST /v1/push/messages
+    Biz->>API: POST <scoped_base_path>/messages
     Note over Biz,API: Authorization: Bearer <token>
-    Note over Biz,API: app_id + target + message + options
+    Note over Biz,API: 路径携带 tenant_id + app_id；请求体上报 target + message + options
     API-->>Biz: code=0, data.message_id, accepted=true
     API->>Provider: 按 app_id 下的 provider 配置异步发送
     Provider-->>API: provider 同步响应或后续回执
@@ -172,11 +180,12 @@ sequenceDiagram
 
 调用接口：
 
-- `POST /v1/push/provider/receipts`
+- `POST <scoped_base_path>/provider/receipts`
 
 关键点：
 
 - 该接口通常由 provider 回调接入层、网关或内部适配器调用，不由 App 直接调用
+- 推荐为这类调用单独生成只具备 `push:provider_receipt` 的 tenant API key
 - 可以通过 `delivery_id` 或 `provider_message_id` 关联到既有 delivery
 - 服务端会记录 receipt，并根据结果推进 delivery 状态
 - 如果回执表明 token 失效，服务端也会同步处理 token 状态
@@ -186,8 +195,8 @@ sequenceDiagram
     participant Provider as Push Provider
     participant API as Push Service API
 
-    Provider->>API: POST /v1/push/provider/receipts
-    Note over Provider,API: app_id、provider、delivery_id/provider_message_id、receipt_status、token_status
+    Provider->>API: POST <scoped_base_path>/provider/receipts
+    Note over Provider,API: 路径携带 tenant_id + app_id；请求体上报 provider、delivery_id/provider_message_id、receipt_status、token_status
     API-->>Provider: code=0, data.accepted=true
 ```
 
@@ -195,11 +204,11 @@ sequenceDiagram
 
 查询消息聚合状态：
 
-- `GET /v1/push/messages/:message_id`
+- `GET <scoped_base_path>/messages/:message_id`
 
 查询单条投递状态：
 
-- `GET /v1/push/deliveries/:delivery_id`
+- `GET <scoped_base_path>/deliveries/:delivery_id`
 
 使用建议：
 
@@ -212,9 +221,9 @@ sequenceDiagram
     participant Biz as 业务后端
     participant API as Push Service API
 
-    Biz->>API: GET /v1/push/messages/:message_id
+    Biz->>API: GET <scoped_base_path>/messages/:message_id
     API-->>Biz: 返回 message 聚合状态与 delivery_count
-    Biz->>API: GET /v1/push/deliveries/:delivery_id
+    Biz->>API: GET <scoped_base_path>/deliveries/:delivery_id
     API-->>Biz: 返回 installation_id、provider、delivery_status、attempt_count
 ```
 
@@ -229,23 +238,23 @@ sequenceDiagram
     participant API as Push Service API
     participant Provider as Push Provider
 
-    App->>API: POST /installations/upsert
+    App->>API: POST <scoped_base_path>/installations/upsert
     API-->>App: installation 已登记
 
-    Biz->>API: POST /messages
+    Biz->>API: POST <scoped_base_path>/messages
     API-->>Biz: 返回 message_id
     API->>Provider: 异步发送 push
     Provider-->>API: provider 接收结果或后续回执
 
-    Provider->>API: POST /provider/receipts
+    Provider->>API: POST <scoped_base_path>/provider/receipts
     API-->>Provider: accepted=true
 
-    App->>API: POST /events/delivered
+    App->>API: POST <scoped_base_path>/events/delivered
     API-->>App: accepted=true
-    App->>API: POST /events/open
+    App->>API: POST <scoped_base_path>/events/open
     API-->>App: accepted=true
 
-    Biz->>API: GET /messages/:message_id
+    Biz->>API: GET <scoped_base_path>/messages/:message_id
     API-->>Biz: 返回最终聚合状态
 ```
 
@@ -290,13 +299,13 @@ App 侧建议：
 
 | 场景 | 接口 |
 | --- | --- |
-| 首次注册 installation | `POST /v1/push/installations/upsert` |
-| token 刷新 | `POST /v1/push/installations/upsert` |
-| 仅同步前后台或权限状态 | `POST /v1/push/installations/status` |
-| 退出登录或停用 installation | `POST /v1/push/installations/deactivate` |
-| 业务后端发消息 | `POST /v1/push/messages` |
-| 查询消息总体状态 | `GET /v1/push/messages/:message_id` |
-| 查询单台设备投递明细 | `GET /v1/push/deliveries/:delivery_id` |
-| 客户端上报送达 | `POST /v1/push/events/delivered` |
-| 客户端上报打开 | `POST /v1/push/events/open` |
-| provider 回执入站 | `POST /v1/push/provider/receipts` |
+| 首次注册 installation | `POST <scoped_base_path>/installations/upsert` |
+| token 刷新 | `POST <scoped_base_path>/installations/upsert` |
+| 仅同步前后台或权限状态 | `POST <scoped_base_path>/installations/status` |
+| 退出登录或停用 installation | `POST <scoped_base_path>/installations/deactivate` |
+| 业务后端发消息 | `POST <scoped_base_path>/messages` |
+| 查询消息总体状态 | `GET <scoped_base_path>/messages/:message_id` |
+| 查询单台设备投递明细 | `GET <scoped_base_path>/deliveries/:delivery_id` |
+| 客户端上报送达 | `POST <scoped_base_path>/events/delivered` |
+| 客户端上报打开 | `POST <scoped_base_path>/events/open` |
+| provider 回执入站 | `POST <scoped_base_path>/provider/receipts` |

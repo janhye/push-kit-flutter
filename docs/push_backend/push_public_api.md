@@ -3,6 +3,8 @@
 说明：
 
 - 除特别说明外，接口返回 `application/json`。
+- 当前公开业务 API 的主路径为 `/v1/tenants/:tenant_id/apps/:app_id/*`。
+- `/v1/push/*` 仅保留系统探针接口：`GET /v1/push/health` 与 `GET /v1/push/metrics`。
 
 ## 统一约定
 
@@ -23,7 +25,7 @@
 ```json
 {
   "code": 4001001,
-  "message": "app_id is required",
+  "message": "installation_id is required",
   "data": null
 }
 ```
@@ -42,11 +44,21 @@
 
 ### 3. 鉴权
 
-以下 3 个接口需要 Bearer Token：
+tenant/app scoped 业务接口都需要 Bearer Token，但 scope 不同：
 
-- `/v1/push/messages`
-- `/v1/push/messages/:message_id`
-- `/v1/push/deliveries/:delivery_id`
+- `push:ingest`
+  - `POST /v1/tenants/:tenant_id/apps/:app_id/installations/upsert`
+  - `POST /v1/tenants/:tenant_id/apps/:app_id/installations/status`
+  - `POST /v1/tenants/:tenant_id/apps/:app_id/installations/deactivate`
+  - `POST /v1/tenants/:tenant_id/apps/:app_id/events/open`
+  - `POST /v1/tenants/:tenant_id/apps/:app_id/events/delivered`
+- `push:send`
+  - `POST /v1/tenants/:tenant_id/apps/:app_id/messages`
+- `push:read`
+  - `GET /v1/tenants/:tenant_id/apps/:app_id/messages/:message_id`
+  - `GET /v1/tenants/:tenant_id/apps/:app_id/deliveries/:delivery_id`
+- `push:provider_receipt`
+  - `POST /v1/tenants/:tenant_id/apps/:app_id/provider/receipts`
 
 请求头格式：
 
@@ -54,25 +66,45 @@
 Authorization: Bearer <token>
 ```
 
-其余 `/v1/push/*` 接口允许匿名访问。
+说明：
+
+- 推荐通过 `push-admin` 的 `POST /admin/api/tenants/:tenant_id/api-keys` 生成这类 Bearer Token
+- 创建 tenant API key 时，请求体至少包含 `label` 与 `scopes`，可选 `allowed_app_ids`
+- 创建成功后，admin 接口响应里的 `data.token` 会一次性返回 `<key_id>.<secret>`；后续不会再回显 secret
+- 当 `allowed_app_ids` 为空时，表示该 token 在当前 tenant 下对所有 app 通配
+- `GET /v1/push/health` 与 `GET /v1/push/metrics` 不要求上述业务 scope。
+
+### 4. 路径作用域
+
+- 除健康检查与指标接口外，当前公开业务 Base Path 为 `/v1/tenants/:tenant_id/apps/:app_id`
+- scoped 路径请求体不得再传 `app_id`
+- 如果请求体仍传了非空 `app_id`，服务端会直接返回 `400`
+- 成功响应会显式返回 `tenant_id`，并在适用场景返回 `app_id`
 
 ## 接口总览
 
-Base Path：`/v1/push`
+业务 Base Path：`/v1/tenants/:tenant_id/apps/:app_id`
+
+系统接口：
 
 | Method | Path | 鉴权 | 说明 |
 | --- | --- | --- | --- |
 | GET | `/v1/push/health` | 无 | 服务健康检查 |
 | GET | `/v1/push/metrics` | 无 | Prometheus 指标 |
-| POST | `/v1/push/installations/upsert` | 无 | 注册或更新 installation 与 token |
-| POST | `/v1/push/installations/status` | 无 | 同步 installation 状态 |
-| POST | `/v1/push/installations/deactivate` | 无 | 停用 installation |
-| POST | `/v1/push/messages` | Bearer | 创建推送消息 |
-| GET | `/v1/push/messages/:message_id` | Bearer | 查询消息状态 |
-| GET | `/v1/push/deliveries/:delivery_id` | Bearer | 查询投递状态 |
-| POST | `/v1/push/events/open` | 无 | 客户端上报打开事件 |
-| POST | `/v1/push/events/delivered` | 无 | 客户端上报送达事件 |
-| POST | `/v1/push/provider/receipts` | 无 | Provider 回执入站 |
+
+业务接口：
+
+| Method | Path | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| POST | `/v1/tenants/:tenant_id/apps/:app_id/installations/upsert` | Bearer (`push:ingest`) | 注册或更新 installation 与 token |
+| POST | `/v1/tenants/:tenant_id/apps/:app_id/installations/status` | Bearer (`push:ingest`) | 同步 installation 状态 |
+| POST | `/v1/tenants/:tenant_id/apps/:app_id/installations/deactivate` | Bearer (`push:ingest`) | 停用 installation |
+| POST | `/v1/tenants/:tenant_id/apps/:app_id/messages` | Bearer (`push:send`) | 创建推送消息 |
+| GET | `/v1/tenants/:tenant_id/apps/:app_id/messages/:message_id` | Bearer (`push:read`) | 查询消息状态 |
+| GET | `/v1/tenants/:tenant_id/apps/:app_id/deliveries/:delivery_id` | Bearer (`push:read`) | 查询投递状态 |
+| POST | `/v1/tenants/:tenant_id/apps/:app_id/events/open` | Bearer (`push:ingest`) | 客户端上报打开事件 |
+| POST | `/v1/tenants/:tenant_id/apps/:app_id/events/delivered` | Bearer (`push:ingest`) | 客户端上报送达事件 |
+| POST | `/v1/tenants/:tenant_id/apps/:app_id/provider/receipts` | Bearer (`push:provider_receipt`) | Provider 回执入站 |
 
 ## 接口详情
 
@@ -102,7 +134,7 @@ Base Path：`/v1/push`
 - `Content-Type: text/plain; version=0.0.4`
 - 不走统一 JSON 包裹
 
-### POST /v1/push/installations/upsert
+### POST /v1/tenants/:tenant_id/apps/:app_id/installations/upsert
 
 说明：注册或更新 installation 与 token。
 
@@ -111,12 +143,11 @@ Base Path：`/v1/push`
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `installation_id` | string | 是 | installation 标识 |
-| `app_id` | string | 是 | 应用标识 |
 | `user_id` | string \| null | 否 | 绑定用户 |
 | `app_version` | string \| null | 否 | App 版本 |
 | `build_number` | string \| null | 否 | 构建号 |
 | `platform` | string | 是 | `ios` / `android` |
-| `provider` | string \| null | 否 | provider 标识 |
+| `provider` | string \| null | 否 | provider 标识；传 `push_token` 时必填 |
 | `active_provider` | string \| null | 否 | 生效中的 provider |
 | `push_token` | string \| null | 否 | 推送 token |
 | `token_status` | string \| null | 否 | `active` / `inactive` / `invalid` / `superseded` |
@@ -154,13 +185,15 @@ Base Path：`/v1/push`
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
+| `tenant_id` | string | 租户标识 |
+| `app_id` | string | 应用标识 |
 | `installation_id` | string | installation 标识 |
 | `registered` | boolean | 是否已登记 |
 | `user_bound` | boolean | 是否绑定用户 |
 | `token_accepted` | boolean | token 是否被接受 |
 | `server_time` | string(time) | 服务端时间 |
 
-### POST /v1/push/installations/status
+### POST /v1/tenants/:tenant_id/apps/:app_id/installations/status
 
 说明：不更新 token，只同步 installation 状态。
 
@@ -169,7 +202,6 @@ Base Path：`/v1/push`
 | 字段 | 类型 | 必填 |
 | --- | --- | --- |
 | `installation_id` | string | 是 |
-| `app_id` | string | 是 |
 | `user_id` | string \| null | 否 |
 | `platform` | string | 是 |
 | `active_provider` | string \| null | 否 |
@@ -183,20 +215,21 @@ Base Path：`/v1/push`
 
 | 字段 | 类型 |
 | --- | --- |
+| `tenant_id` | string |
+| `app_id` | string |
 | `installation_id` | string |
 | `synced` | boolean |
 | `server_time` | string(time) |
 
-### POST /v1/push/installations/deactivate
+### POST /v1/tenants/:tenant_id/apps/:app_id/installations/deactivate
 
-说明：停用 installation，清理绑定并处理 token 状态。
+说明：处理 installation 停用或 token 失效。
 
 请求体：
 
 | 字段 | 类型 | 必填 |
 | --- | --- | --- |
 | `installation_id` | string | 是 |
-| `app_id` | string | 是 |
 | `user_id` | string \| null | 否 |
 | `reason` | string | 是 |
 | `deactivated_at` | string(time) | 是 |
@@ -205,6 +238,8 @@ Base Path：`/v1/push`
 
 | 字段 | 类型 |
 | --- | --- |
+| `tenant_id` | string |
+| `app_id` | string |
 | `installation_id` | string |
 | `processed` | boolean |
 | `installation_deactivated` | boolean |
@@ -212,7 +247,12 @@ Base Path：`/v1/push`
 | `tokens_updated` | integer |
 | `server_time` | string(time) |
 
-### POST /v1/push/messages
+说明：
+
+- `reason=logout` 时，会停用 installation、清理当前 binding，并把当前 active token 迁移为 `inactive`
+- `reason=token_invalid` 时，仅会把当前 active token 迁移为 `invalid`；`installation_deactivated` 与 `binding_cleared` 可能仍为 `false`
+
+### POST /v1/tenants/:tenant_id/apps/:app_id/messages
 
 鉴权：`Authorization: Bearer <token>`
 
@@ -222,7 +262,6 @@ Base Path：`/v1/push`
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `app_id` | string | 是 | 应用标识 |
 | `target` | object | 是 | 投递目标 |
 | `message` | object | 是 | 消息内容 |
 | `options` | object | 否 | 投递选项 |
@@ -232,8 +271,8 @@ Base Path：`/v1/push`
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `type` | string | 是 | `user` / `installation` |
-| `user_id` | string \| null | 条件必填 | `type=user` 时必填 |
-| `installation_id` | string \| null | 条件必填 | `type=installation` 时必填 |
+| `user_id` | string \| null | 条件必填 | `type=user` 时必填；此时不得同时传 `installation_id` |
+| `installation_id` | string \| null | 条件必填 | `type=installation` 时必填；此时不得同时传 `user_id` |
 
 `message` 字段：
 
@@ -255,6 +294,8 @@ Base Path：`/v1/push`
 
 | 字段 | 类型 |
 | --- | --- |
+| `tenant_id` | string |
+| `app_id` | string |
 | `message_id` | string |
 | `accepted` | boolean |
 | `server_time` | string(time) |
@@ -264,7 +305,7 @@ Base Path：`/v1/push`
 - 若没有命中任何可投递 installation，消息仍可能成功创建
 - 此时消息状态通常为 `accepted`，`delivery_count = 0`
 
-### GET /v1/push/messages/:message_id
+### GET /v1/tenants/:tenant_id/apps/:app_id/messages/:message_id
 
 鉴权：`Authorization: Bearer <token>`
 
@@ -272,6 +313,7 @@ Base Path：`/v1/push`
 
 | 字段 | 类型 |
 | --- | --- |
+| `tenant_id` | string |
 | `message_id` | string |
 | `app_id` | string |
 | `status` | string |
@@ -280,7 +322,7 @@ Base Path：`/v1/push`
 
 常见状态：`accepted`、`queued`、`submitted`、`providerAccepted`、`deliveredClientReported`、`opened`、`failed`、`expired`
 
-### GET /v1/push/deliveries/:delivery_id
+### GET /v1/tenants/:tenant_id/apps/:app_id/deliveries/:delivery_id
 
 鉴权：`Authorization: Bearer <token>`
 
@@ -288,6 +330,8 @@ Base Path：`/v1/push`
 
 | 字段 | 类型 |
 | --- | --- |
+| `tenant_id` | string |
+| `app_id` | string |
 | `delivery_id` | string |
 | `message_id` | string |
 | `installation_id` | string |
@@ -296,7 +340,7 @@ Base Path：`/v1/push`
 | `provider_message_id` | string \| null |
 | `attempt_count` | integer |
 
-### POST /v1/push/events/open
+### POST /v1/tenants/:tenant_id/apps/:app_id/events/open
 
 说明：客户端上报打开事件；若能定位到 delivery，会更新 delivery / message 聚合状态。
 
@@ -304,7 +348,6 @@ Base Path：`/v1/push`
 
 | 字段 | 类型 | 必填 |
 | --- | --- | --- |
-| `app_id` | string | 是 |
 | `installation_id` | string | 是 |
 | `user_id` | string \| null | 否 |
 | `provider` | string | 是 |
@@ -316,11 +359,13 @@ Base Path：`/v1/push`
 
 | 字段 | 类型 |
 | --- | --- |
+| `tenant_id` | string |
+| `app_id` | string |
 | `accepted` | boolean |
 | `delivery_id` | string \| null |
 | `server_time` | string(time) |
 
-### POST /v1/push/events/delivered
+### POST /v1/tenants/:tenant_id/apps/:app_id/events/delivered
 
 说明：客户端上报送达事件。
 
@@ -328,7 +373,6 @@ Base Path：`/v1/push`
 
 | 字段 | 类型 | 必填 |
 | --- | --- | --- |
-| `app_id` | string | 是 |
 | `installation_id` | string | 是 |
 | `user_id` | string \| null | 否 |
 | `provider` | string | 是 |
@@ -338,7 +382,7 @@ Base Path：`/v1/push`
 
 成功响应 `data` 与 `/events/open` 相同。
 
-### POST /v1/push/provider/receipts
+### POST /v1/tenants/:tenant_id/apps/:app_id/provider/receipts
 
 说明：接收 APNs / FCM 等 provider 的回执；会记录 receipt，必要时推进 delivery 状态、失效 token。
 
@@ -346,7 +390,6 @@ Base Path：`/v1/push`
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `app_id` | string | 是 | 应用标识 |
 | `provider` | string | 是 | provider |
 | `delivery_id` | string \| null | 条件必填 | 与 `provider_message_id` 至少传一个 |
 | `provider_message_id` | string \| null | 条件必填 | 与 `delivery_id` 至少传一个 |
@@ -362,6 +405,8 @@ Base Path：`/v1/push`
 
 | 字段 | 类型 |
 | --- | --- |
+| `tenant_id` | string |
+| `app_id` | string |
 | `accepted` | boolean |
 | `delivery_id` | string |
 | `server_time` | string(time) |
@@ -427,10 +472,6 @@ Base Path：`/v1/push`
 
 - `logout`
 - `token_invalid`
-- `permission_revoked`
-- `app_uninstalled`
-- `provider_unavailable`
-- `user_disabled`
 
 ### message target type
 
@@ -454,11 +495,13 @@ Base Path：`/v1/push`
 
 | HTTP | Code | 场景 |
 | --- | --- | --- |
-| 400 | `4001000` | JSON 非法、时间格式不对、部分非法入参 |
+| 400 | `4001000` | JSON 非法、时间格式不对、scoped 请求体错误传入 `app_id` 等非法入参 |
 | 400 | `4001001` | 必填字段缺失 |
 | 400 | `4001002` | 枚举非法、字段值不合法 |
+| 400 | `4001007` | 消息目标字段组合不合法 |
 | 401 | `4010001` | Bearer 鉴权失败 |
 | 403 | `4030001` | Bearer token 无权限 |
+| 404 | `4001004` | installation 不存在 |
 | 404 | `4041001` | delivery 不存在 |
 | 404 | `4041002` | message 不存在 |
 | 404 | `4041004` | 事件上报对应 message 不存在 |

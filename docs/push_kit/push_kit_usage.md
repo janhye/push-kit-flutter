@@ -8,6 +8,8 @@
 - 按需引入两个入口：
   `push_kit.dart` 负责底层推送能力
   `push_kit_support.dart` 负责通用接入流程
+- `push_kit_support` 默认对接的是最新 scoped App 接口：
+  `/v1/tenants/:tenant_id/apps/:app_id/*`
 
 ## 先理解分层
 
@@ -27,9 +29,11 @@
 
 - 首次启动自动申请权限
 - App 恢复前台后刷新状态
-- installation / token 与后端同步
+- installation / token 与 Push Service App API 同步
 - 登录登出时刷新注册状态
 - 前台消息转交给 app 自己处理
+- 收到通知后自动上报 `events/delivered`
+- 用户点击通知后自动上报 `events/open`
 
 ### 3. app 自己的 service
 
@@ -37,7 +41,7 @@
 
 - 提供当前用户 id
 - 提供版本号 / build number
-- 配置后端地址
+- 配置 Push Service 的 `base_url / tenant_id / app_id / ingest token`
 - 决定前台消息怎么展示
 
 ## 推荐接入方式
@@ -51,7 +55,26 @@ dependencies:
 
 如果你只想拿到底层 token、消息流、点击流，也只需要这一个依赖。
 
-### 步骤 2：创建 app 自己的 PushService
+### 步骤 2：先准备 Push Service App 侧配置
+
+`push_kit_support` 对接的是 App 侧 ingest 接口，所以至少要拿到：
+
+- `base_url`
+- `tenant_id`
+- `app_id`
+- Bearer Token
+  该 token 需要具备 `push:ingest`
+
+如果你用编译时注入，支持以下 `dart-define`：
+
+```text
+PUSH_SERVICE_BASE_URL
+PUSH_SERVICE_TENANT_ID
+PUSH_SERVICE_APP_ID
+PUSH_SERVICE_INGEST_TOKEN
+```
+
+### 步骤 3：创建 app 自己的 PushService
 
 ```dart
 import 'dart:io';
@@ -65,8 +88,10 @@ class AppPushService extends PushKitSupportService {
         config: PushKitSupportConfig(
           backendClient: PushBackendClient(
             config: PushBackendConfig.fromEnvironment(
+              fallbackTenantId: 'tenant-demo',
               fallbackAppId: 'com.example.app',
               defaultBaseUrl: 'https://push.example.com',
+              defaultBearerToken: 'replace-with-ingest-token',
             ),
           ),
           installationIdPrefix: 'example-app',
@@ -92,17 +117,33 @@ class AppPushService extends PushKitSupportService {
 
 这里的职责建议继续保持很薄：
 
-- `PushKitSupportService` 负责权限、token、installation、事件回传
+- `PushKitSupportService` 负责权限、token、installation 生命周期、事件回传
 - app 自己的 `AppPushService` 只负责组装配置和承接业务钩子
 
-### 步骤 3：应用启动时初始化
+注意：
+
+- `push_kit_support` 会自动拼接 scoped 路径：
+  `/v1/tenants/:tenant_id/apps/:app_id`
+- 这些 scoped 请求体里不会再传 `app_id`
+- 如果没有配置 ingest token，请求会在客户端直接失败
+- 真实环境更推荐通过 `dart-define` 或运行时安全配置提供 token，不要把真实密钥硬编码进仓库
+
+### 步骤 4：应用启动时初始化
 
 ```dart
 await SpUtil.getInstance();
 AppPushService.instance.start();
 ```
 
-### 步骤 4：登录后同步
+`start()` 之后，support 层会自动处理：
+
+- `init()`
+- 首次权限申请时机
+- installation 首次 `upsert`
+- token 获取与刷新后的重新 `upsert`
+- App 回到前台后的 `status` 同步
+
+### 步骤 5：登录后同步
 
 ```dart
 await AppPushService.instance.handleLoginStateChanged(
@@ -110,13 +151,27 @@ await AppPushService.instance.handleLoginStateChanged(
 );
 ```
 
-### 步骤 5：登出时反注册
+适用场景：
+
+- 登录成功
+- 切换账号
+- 当前 `user_id` 发生变化
+
+当 `user_id`、token、provider 变化时，support 层会自动走
+`POST /installations/upsert`；纯状态变化则走 `POST /installations/status`。
+
+### 步骤 6：登出时停用 installation
 
 ```dart
 await AppPushService.instance.deactivateCurrentInstallation(
   reason: 'logout',
 );
 ```
+
+这里要和后端文档保持一致：
+
+- 退出登录时 `reason` 必须使用 `logout`
+- token 失效场景才使用 `token_invalid`
 
 ## 当前 `cdessert_app` 的做法
 
@@ -131,6 +186,22 @@ await AppPushService.instance.deactivateCurrentInstallation(
 - 默认后端地址：`http://192.168.100.99:8080`
 - 当前登录用户来自 `UtilManager.userInfo`
 - Android 前台消息使用 `EasyLoading.showToast(...)`
+
+## `push_kit_support` 负责哪些后端接口
+
+当前 support 层只覆盖 App 侧这 5 类接口：
+
+- `POST /installations/upsert`
+- `POST /installations/status`
+- `POST /installations/deactivate`
+- `POST /events/delivered`
+- `POST /events/open`
+
+它不负责业务后端的消息发送与查询接口：
+
+- `POST /messages`
+- `GET /messages/:message_id`
+- `GET /deliveries/:delivery_id`
 
 ## 哪些逻辑不要直接塞进 `push_kit.dart`
 
