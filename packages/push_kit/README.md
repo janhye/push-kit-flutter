@@ -41,6 +41,12 @@ pushKit.onMessage.listen((PushMessage message) {
 import 'package:push_kit/push_kit_support.dart';
 ```
 
+如果你还需要一个现成的 support 调试页，可以额外引入：
+
+```dart
+import 'package:push_kit/push_kit_support_debug.dart';
+```
+
 ## 完整接入文档
 
 完整接入方式、分层建议、后端接口约定、运行时配置示例见：

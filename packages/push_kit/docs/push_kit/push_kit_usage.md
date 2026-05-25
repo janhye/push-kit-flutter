@@ -5,9 +5,10 @@
 当前推荐形态是：
 
 - 只依赖一个 package：`push_kit`
-- 按需引入两个入口：
+- 按需引入三个入口：
   `push_kit.dart` 负责底层推送能力
   `push_kit_support.dart` 负责通用接入流程
+  `push_kit_support_debug.dart` 负责通用调试页面
 - `push_kit_support` 默认对接的是最新 scoped App 接口：
   `/v1/tenants/:tenant_id/apps/:app_id/*`
 
@@ -35,7 +36,18 @@
 - 收到通知后自动上报 `events/delivered`
 - 用户点击通知后自动上报 `events/open`
 
-### 3. app 自己的 service
+### 3. `push_kit_support_debug`
+
+同一个 `push_kit` package 里的可选调试入口，提供现成的
+`PushKitDebugPage`，方便排查：
+
+- 当前 permission / token / provider 状态
+- installation / sync 状态
+- scoped backend 配置是否就绪
+- tenantId / appId / baseUrl
+- 最近错误和事件日志
+
+### 4. app 自己的 service
 
 建议每个 app 保留一个很薄的封装，只做：
 
@@ -50,7 +62,7 @@
 
 ```yaml
 dependencies:
-  push_kit: ^0.1.0
+  push_kit: ^0.5.0
 ```
 
 如果你只想拿到底层 token、消息流、点击流，也只需要这一个依赖。
@@ -197,6 +209,38 @@ AppPushService.instance.start();
 - installation 首次 `upsert`
 - token 获取与刷新后的重新 `upsert`
 - App 回到前台后的 `status` 同步
+
+### 步骤 4.1：按需挂一个通用调试页
+
+如果你想快速查看 support 层当前状态，可以直接使用包内的
+`PushKitDebugPage`：
+
+```dart
+import 'package:push_kit/push_kit_support_debug.dart';
+
+Navigator.of(context).push(
+  MaterialPageRoute<void>(
+    builder: (BuildContext context) => PushKitDebugPage(
+      service: AppPushService.instance,
+    ),
+  ),
+);
+```
+
+默认会展示：
+
+- `tenantId`
+- `appId`
+- `baseUrl`
+- `installationId`
+- permission / provider / token 状态
+- 最近一次 sync 结果和 event log
+
+说明：
+
+- `PushKitDebugPage` 依赖的是 `PushKitSupportService`，不直接依赖 app 自己的业务单例类型
+- 页面默认会在 `initState()` 里调用一次 `service.start()`
+- token 默认按脱敏形式展示；如需明文可传 `showSensitiveValues: true`
 
 ### 步骤 5：登录后同步
 
