@@ -90,4 +90,60 @@ void main() {
       ),
     );
   });
+
+  test('runtime config resolves scoped values from providers', () {
+    String? baseUrl = 'https://push.example.com';
+    String? tenantId = 'tenant_demo';
+    String? appId = 'com.example.app';
+    String? ingestToken = 'ingest-token';
+
+    final PushBackendConfig config = PushBackendConfig.runtime(
+      baseUrlProvider: () => baseUrl,
+      tenantIdProvider: () => tenantId,
+      appIdProvider: () => appId,
+      bearerTokenProvider: () => ingestToken,
+    );
+
+    expect(config.baseUrl, 'https://push.example.com');
+    expect(config.tenantId, 'tenant_demo');
+    expect(config.appId, 'com.example.app');
+    expect(config.isReadyForScopedRequests, isTrue);
+
+    baseUrl = 'https://push-2.example.com';
+    appId = 'com.example.next';
+
+    expect(config.baseUrl, 'https://push-2.example.com');
+    expect(config.appId, 'com.example.next');
+    expect(
+      config.resolveScopedUrl(PushBackendClient.upsertInstallationPath),
+      'https://push-2.example.com/v1/tenants/tenant_demo/apps/com.example.next/installations/upsert',
+    );
+  });
+
+  test('runtime config becomes ready after provider values arrive', () {
+    String? baseUrl;
+    String? tenantId;
+    String? appId;
+    String? ingestToken;
+
+    final PushBackendConfig config = PushBackendConfig.runtime(
+      baseUrlProvider: () => baseUrl,
+      tenantIdProvider: () => tenantId,
+      appIdProvider: () => appId,
+      bearerTokenProvider: () => ingestToken,
+    );
+
+    expect(config.hasScopedConfig, isFalse);
+    expect(config.hasBearerToken, isFalse);
+    expect(config.isReadyForScopedRequests, isFalse);
+
+    baseUrl = 'https://push.example.com';
+    tenantId = 'tenant_demo';
+    appId = 'com.example.app';
+    ingestToken = 'ingest-token';
+
+    expect(config.hasScopedConfig, isTrue);
+    expect(config.hasBearerToken, isTrue);
+    expect(config.isReadyForScopedRequests, isTrue);
+  });
 }

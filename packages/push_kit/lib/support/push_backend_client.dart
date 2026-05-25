@@ -3,14 +3,29 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 typedef PushBackendTokenProvider = String? Function();
+typedef PushBackendValueProvider = String? Function();
 
 class PushBackendConfig {
   PushBackendConfig({
-    required this.baseUrl,
-    required this.tenantId,
-    required this.appId,
+    required String baseUrl,
+    required String tenantId,
+    required String appId,
+    this.baseUrlProvider,
+    this.tenantIdProvider,
+    this.appIdProvider,
     this.bearerTokenProvider,
-  });
+  }) : _baseUrl = baseUrl,
+       _tenantId = tenantId,
+       _appId = appId;
+
+  PushBackendConfig.runtime({
+    required this.baseUrlProvider,
+    required this.tenantIdProvider,
+    required this.appIdProvider,
+    this.bearerTokenProvider,
+  }) : _baseUrl = '',
+       _tenantId = '',
+       _appId = '';
 
   factory PushBackendConfig.fromEnvironment({
     required String fallbackTenantId,
@@ -38,28 +53,44 @@ class PushBackendConfig {
     );
   }
 
-  final String baseUrl;
-  final String tenantId;
-  final String appId;
+  final String _baseUrl;
+  final String _tenantId;
+  final String _appId;
+  final PushBackendValueProvider? baseUrlProvider;
+  final PushBackendValueProvider? tenantIdProvider;
+  final PushBackendValueProvider? appIdProvider;
   final PushBackendTokenProvider? bearerTokenProvider;
 
+  String get baseUrl => _resolveValue(baseUrlProvider, _baseUrl) ?? '';
+  String get tenantId => _resolveValue(tenantIdProvider, _tenantId) ?? '';
+  String get appId => _resolveValue(appIdProvider, _appId) ?? '';
+  bool get hasScopedConfig =>
+      _resolveValue(baseUrlProvider, _baseUrl) != null &&
+      _resolveValue(tenantIdProvider, _tenantId) != null &&
+      _resolveValue(appIdProvider, _appId) != null;
+  bool get hasBearerToken => _resolveValue(bearerTokenProvider, null) != null;
+  bool get isReadyForScopedRequests => hasScopedConfig && hasBearerToken;
+
   String resolveScopedUrl(String path) {
-    final String normalizedBaseUrl = baseUrl.trim();
-    if (normalizedBaseUrl.isEmpty) {
+    final String? normalizedBaseUrl = _resolveValue(baseUrlProvider, _baseUrl);
+    if (normalizedBaseUrl == null) {
       throw const PushBackendClientException(
         message: 'Push backend base URL is empty.',
         code: 'missing_base_url',
       );
     }
-    final String normalizedTenantId = tenantId.trim();
-    if (normalizedTenantId.isEmpty) {
+    final String? normalizedTenantId = _resolveValue(
+      tenantIdProvider,
+      _tenantId,
+    );
+    if (normalizedTenantId == null) {
       throw const PushBackendClientException(
         message: 'Push backend tenant ID is empty.',
         code: 'missing_tenant_id',
       );
     }
-    final String normalizedAppId = appId.trim();
-    if (normalizedAppId.isEmpty) {
+    final String? normalizedAppId = _resolveValue(appIdProvider, _appId);
+    if (normalizedAppId == null) {
       throw const PushBackendClientException(
         message: 'Push backend app ID is empty.',
         code: 'missing_app_id',
@@ -75,7 +106,7 @@ class PushBackendConfig {
   }
 
   String resolveBearerToken() {
-    final String? token = _normalizeNullable(bearerTokenProvider?.call());
+    final String? token = _resolveValue(bearerTokenProvider, null);
     if (token == null) {
       throw const PushBackendClientException(
         message: 'Push backend Bearer token is empty.',
@@ -159,6 +190,10 @@ class PushBackendClient {
     }
     return <String, dynamic>{};
   }
+}
+
+String? _resolveValue(PushBackendValueProvider? provider, String? fallback) {
+  return _normalizeNullable(provider?.call()) ?? _normalizeNullable(fallback);
 }
 
 String? _normalizeNullable(Object? value) {

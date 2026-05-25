@@ -76,6 +76,8 @@ PUSH_SERVICE_INGEST_TOKEN
 
 ### 步骤 3：创建 app 自己的 PushService
 
+如果你的 `base_url / tenant_id / app_id / ingest token` 是编译时固定值，可以继续用 `PushBackendConfig.fromEnvironment(...)`：
+
 ```dart
 import 'dart:io';
 
@@ -114,6 +116,55 @@ class AppPushService extends PushKitSupportService {
   static final AppPushService instance = AppPushService._();
 }
 ```
+
+如果这些参数要由业务后端在运行时下发，推荐改成 provider 方式：
+
+```dart
+class PushServiceAuthStore {
+  String? baseUrl;
+  String? tenantId;
+  String? appId;
+  String? ingestToken;
+}
+
+class AppPushService extends PushKitSupportService {
+  AppPushService._(PushServiceAuthStore authStore)
+    : _authStore = authStore,
+      super(
+        config: PushKitSupportConfig(
+          backendClient: PushBackendClient(
+            config: PushBackendConfig.runtime(
+              baseUrlProvider: () => authStore.baseUrl,
+              tenantIdProvider: () => authStore.tenantId,
+              appIdProvider: () => authStore.appId,
+              bearerTokenProvider: () => authStore.ingestToken,
+            ),
+          ),
+        ),
+      );
+
+  final PushServiceAuthStore _authStore;
+
+  static final PushServiceAuthStore _store = PushServiceAuthStore();
+  static final AppPushService instance = AppPushService._(_store);
+
+  Future<void> applyBackendConfig(PushServiceAuth config) async {
+    _store.baseUrl = config.baseUrl;
+    _store.tenantId = config.tenantId;
+    _store.appId = config.appId;
+    _store.ingestToken = config.ingestToken;
+    await handleBackendConfigReady(reason: 'biz_backend_config_loaded');
+  }
+}
+```
+
+这套写法适合：
+
+- App 可以先启动推送能力
+- 业务登录或接口返回后再下发 push 配置
+- 配置更新后补一次 pending deactivate 和 registration 同步
+
+如果 service 已经先 `start()` 了，但配置还没回来，support 层会先 defer 掉相关接口请求；等配置写入后调用一次 `handleBackendConfigReady()` 即可补同步。
 
 这里的职责建议继续保持很薄：
 

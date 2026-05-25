@@ -67,6 +67,8 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
   String get tenantId => _backendClient.config.tenantId;
   String get appId => _backendClient.config.appId;
   String get pushBaseUrl => _backendClient.config.baseUrl;
+  bool get isBackendConfigReady =>
+      _backendClient.config.isReadyForScopedRequests;
   String get installationStatus => _readInstallationStatus();
   DateTime? get lastSyncedAt => _lastSyncedAt;
   String? get lastSyncAction => _lastSyncAction;
@@ -163,6 +165,20 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
     return _syncInstallationState(forceUpsert: true, reason: reason);
   }
 
+  Future<void> handleBackendConfigReady({
+    String reason = 'backend_config_ready',
+  }) async {
+    if (!_started) {
+      return;
+    }
+    await _flushPendingDeactivateIfNeeded();
+    await _syncInstallationState(
+      forceUpsert: true,
+      allowReactivation: true,
+      reason: reason,
+    );
+  }
+
   Future<void> handleLoginStateChanged({
     String reason = 'login_state_changed',
   }) {
@@ -186,6 +202,13 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
     _writeInstallationStatus(_installationStatusDeactivated);
     _storePendingDeactivate(reason: reason, userId: userId);
     notifyListeners();
+
+    if (!_backendClient.config.isReadyForScopedRequests) {
+      _appendEvent(
+        'deactivate_deferred -> backend config incomplete reason=$reason',
+      );
+      return;
+    }
 
     try {
       await _backendClient.post(
@@ -263,6 +286,9 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _reportDelivered(PushMessage message) async {
+    if (!_backendClient.config.isReadyForScopedRequests) {
+      return;
+    }
     final String? messageId = _extractMessageId(message);
     final String? provider = _extractProvider(
       message.provider,
@@ -295,6 +321,9 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _reportOpen(PushTapEvent event) async {
+    if (!_backendClient.config.isReadyForScopedRequests) {
+      return;
+    }
     final String? messageId = _extractMessageId(event.message);
     final String? provider = _extractProvider(
       event.message.provider,
@@ -358,6 +387,11 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
     required bool allowReactivation,
     required String reason,
   }) async {
+    if (!_backendClient.config.isReadyForScopedRequests) {
+      _appendEvent('sync_deferred -> backend config incomplete reason=$reason');
+      return;
+    }
+
     final PushPlatformInfo info =
         _platformInfo ?? await _pushKit.getPlatformInfo();
     _platformInfo = info;
@@ -437,6 +471,12 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
       SpUtil.getString(_storagePendingDeactivateReason),
     );
     if (reason == null) {
+      return;
+    }
+    if (!_backendClient.config.isReadyForScopedRequests) {
+      _appendEvent(
+        'pending_deactivate_deferred -> backend config incomplete reason=$reason',
+      );
       return;
     }
     final String? userId = _normalizeNullable(

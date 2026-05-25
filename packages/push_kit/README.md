@@ -78,6 +78,11 @@ import 'package:push_kit/push_kit.dart';
 import 'package:push_kit/push_kit_support.dart';
 ```
 
+`push_kit_support` 里的 `PushBackendConfig` 同时支持两种接法：
+
+- 编译时固定配置：`PushBackendConfig.fromEnvironment(...)`
+- 业务后端运行时下发：`PushBackendConfig.runtime(...)`
+
 ## 设计原则
 
 - 底层插件不默认弹 toast
