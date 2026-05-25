@@ -62,7 +62,11 @@
 
 ```yaml
 dependencies:
-  push_kit: ^0.5.0
+  push_kit:
+    git:
+      url: https://github.com/janhye/push-kit-flutter.git
+      ref: v0.5.0
+      path: packages/push_kit
 ```
 
 如果你只想拿到底层 token、消息流、点击流，也只需要这一个依赖。
