@@ -20,8 +20,8 @@ public class PushKitIosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UN
   private var supportStatus = "notInitialized"
   private var isInitialized = false
   private var apnsToken: String?
-  private var lastRegistrationError: [String: Any?]?
-  private var launchTapPayload: [String: Any?]?
+  private var lastRegistrationError: [String: Any]?
+  private var launchTapPayload: [String: Any]?
 
   public static func register(with registrar: FlutterPluginRegistrar) {
     let instance = PushKitIosPlugin()
@@ -136,7 +136,7 @@ public class PushKitIosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UN
       if let error {
         self.permissionStatus = "denied"
         self.supportStatus = "permissionDenied"
-        let payload: [String: Any?] = [
+        let payload: [String: Any] = [
           "code": "permission_request_failed",
           "message": error.localizedDescription,
           "supportStatus": "permissionDenied",
@@ -174,7 +174,7 @@ public class PushKitIosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UN
     }
   }
 
-  private func buildPlatformInfo() -> [String: Any?] {
+  private func buildPlatformInfo() -> [String: Any] {
     let device = UIDevice.current
     let hasToken = !(apnsToken?.isEmpty ?? true)
     let currentSupportStatus: String
@@ -189,7 +189,7 @@ public class PushKitIosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UN
     }
     supportStatus = currentSupportStatus
 
-    return [
+    return sanitizeDictionary([
       "platform": "ios",
       "manufacturer": "Apple",
       "brand": "Apple",
@@ -210,12 +210,12 @@ public class PushKitIosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UN
       "supportStatus": currentSupportStatus,
       "permissionStatus": permissionStatus,
       "activeProvider": "apns",
-    ]
+    ])
   }
 
-  private func buildTokenResult() -> [String: Any?] {
+  private func buildTokenResult() -> [String: Any] {
     let hasToken = !(apnsToken?.isEmpty ?? true)
-    return [
+    return sanitizeDictionary([
       "token": apnsToken,
       "provider": "apns",
       "supportStatus": hasToken ? "supported" : supportStatus,
@@ -223,33 +223,33 @@ public class PushKitIosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UN
       "lastUpdatedAt": Int(Date().timeIntervalSince1970 * 1000),
       "errorCode": lastRegistrationError?["code"] as? String,
       "errorMessage": lastRegistrationError?["message"] as? String,
-    ]
+    ])
   }
 
   private func buildTapEvent(
     from userInfo: [AnyHashable: Any],
     actionIdentifier: String?,
     launchedFromTerminated: Bool
-  ) -> [String: Any?] {
-    return [
+  ) -> [String: Any] {
+    return sanitizeDictionary([
       "message": buildMessage(from: userInfo, wasForeground: false),
       "actionIdentifier": actionIdentifier,
       "launchedFromTerminated": launchedFromTerminated,
       "rawPayload": normalize(userInfo),
-    ]
+    ])
   }
 
   private func buildMessage(
     from userInfo: [AnyHashable: Any],
     wasForeground: Bool
-  ) -> [String: Any?] {
+  ) -> [String: Any] {
     let rawPayload = normalize(userInfo)
     let aps = userInfo["aps"] as? [String: Any]
     let alert = aps?["alert"] as? [String: Any]
     let title = alert?["title"] as? String ?? rawPayload["title"] as? String
     let body = alert?["body"] as? String ?? rawPayload["body"] as? String
 
-    return [
+    return sanitizeDictionary([
       "id": userInfo["message_id"] ?? userInfo["google.message_id"],
       "from": userInfo["from"],
       "collapseKey": userInfo["collapse_key"],
@@ -263,15 +263,52 @@ public class PushKitIosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UN
       "provider": "apns",
       "rawPayload": rawPayload,
       "wasForeground": wasForeground,
-    ]
+    ])
   }
 
-  private func normalize(_ userInfo: [AnyHashable: Any]) -> [String: Any?] {
-    var payload: [String: Any?] = [:]
+  private func normalize(_ userInfo: [AnyHashable: Any]) -> [String: Any] {
+    var payload: [String: Any] = [:]
     for (key, value) in userInfo {
-      payload[String(describing: key)] = value
+      payload[String(describing: key)] = sanitizeValue(value)
     }
     return payload
+  }
+
+  private func sanitizeDictionary(_ dictionary: [String: Any?]) -> [String: Any] {
+    var payload: [String: Any] = [:]
+    for (key, value) in dictionary {
+      payload[key] = sanitizeValue(value)
+    }
+    return payload
+  }
+
+  private func sanitizeValue(_ value: Any?) -> Any {
+    guard let value else {
+      return NSNull()
+    }
+
+    switch value {
+    case let string as String:
+      return string
+    case let number as NSNumber:
+      return number
+    case let dictionary as [String: Any?]:
+      return sanitizeDictionary(dictionary)
+    case let dictionary as [String: Any]:
+      return sanitizeDictionary(dictionary.mapValues { Optional($0) })
+    case let dictionary as [AnyHashable: Any]:
+      return normalize(dictionary)
+    case let array as [Any]:
+      return array.map { sanitizeValue($0) }
+    case let date as Date:
+      return Int(date.timeIntervalSince1970 * 1000)
+    case let url as URL:
+      return url.absoluteString
+    case is NSNull:
+      return NSNull()
+    default:
+      return String(describing: value)
+    }
   }
 
   private func stringify(_ userInfo: [AnyHashable: Any]) -> [String: String] {
@@ -310,9 +347,9 @@ public class PushKitIosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UN
 
 private final class BufferedEventStreamHandler: NSObject, FlutterStreamHandler {
   private var sink: FlutterEventSink?
-  private var bufferedEvents: [[String: Any?]] = []
+  private var bufferedEvents: [[String: Any]] = []
 
-  func emit(_ payload: [String: Any?]?) {
+  func emit(_ payload: [String: Any]?) {
     guard let payload else { return }
     if let sink {
       sink(payload)
