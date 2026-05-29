@@ -212,7 +212,8 @@ AppPushService.instance.start();
 - 首次权限申请时机
 - installation 首次 `upsert`
 - token 获取与刷新后的重新 `upsert`
-- App 回到前台后的 `status` 同步
+- 冷启动时优先恢复本地 token 快照，再补一次 registration 同步
+- App 回到前台时优先刷新 token；有可用 token 时走 `upsert`，否则走 `status`
 
 ### 步骤 4.1：按需挂一个通用调试页
 
@@ -260,8 +261,9 @@ await AppPushService.instance.handleLoginStateChanged(
 - 切换账号
 - 当前 `user_id` 发生变化
 
-当 `user_id`、token、provider 变化时，support 层会自动走
-`POST /installations/upsert`；纯状态变化则走 `POST /installations/status`。
+这个调用会先刷新一次 token 快照，再强制走
+`POST /installations/upsert`，确保 installation 重新激活时会把最新
+`provider / push_token / token_status / token_updated_at` 一并带上。
 
 ### 步骤 6：登出时停用 installation
 

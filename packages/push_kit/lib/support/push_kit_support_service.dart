@@ -29,6 +29,15 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
       'push.pending_deactivate_reason';
   static const String _storagePendingDeactivateUserId =
       'push.pending_deactivate_user_id';
+  static const String _storageCachedToken = 'push.cached_token';
+  static const String _storageCachedTokenProvider =
+      'push.cached_token_provider';
+  static const String _storageCachedTokenSupportStatus =
+      'push.cached_token_support_status';
+  static const String _storageCachedTokenAvailable =
+      'push.cached_token_available';
+  static const String _storageCachedTokenUpdatedAt =
+      'push.cached_token_updated_at';
 
   final PushKitSupportConfig config;
   final PushKit _pushKit;
@@ -82,6 +91,7 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _installationId = _ensureInstallationId();
     _restoreLastSyncState();
+    _restoreCachedTokenResult();
     _attachStreams();
     unawaited(initialize());
   }
@@ -98,7 +108,10 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
       );
       await refreshPlatformInfo();
       _scheduleAutoPermissionRequest(reason: 'init');
-      await _syncInstallationState(reason: 'init');
+      await _syncInstallationState(
+        forceUpsert: _hasUsableToken(_tokenResult),
+        reason: 'init',
+      );
       unawaited(fetchToken(syncAfterFetch: true, silent: true));
     } on PushKitException catch (error) {
       _lastError = error;
@@ -143,7 +156,7 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
     bool silent = false,
   }) async {
     try {
-      _tokenResult = await _pushKit.getToken();
+      _updateTokenResult(await _pushKit.getToken());
       _appendEvent(
         'token -> provider=${_tokenResult?.provider ?? 'none'} status=${_tokenResult?.supportStatus.name} available=${_tokenResult?.available}',
       );
@@ -172,6 +185,7 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     await _flushPendingDeactivateIfNeeded();
+    await _refreshTokenSnapshot(silent: true);
     await _syncInstallationState(
       forceUpsert: true,
       allowReactivation: true,
@@ -181,8 +195,9 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> handleLoginStateChanged({
     String reason = 'login_state_changed',
-  }) {
-    return _syncInstallationState(
+  }) async {
+    await _refreshTokenSnapshot(silent: true);
+    await _syncInstallationState(
       forceUpsert: true,
       reason: reason,
       allowReactivation: true,
@@ -242,7 +257,7 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
     _tokenRefreshSubscription = _pushKit.onTokenRefresh.listen((
       PushTokenResult token,
     ) {
-      _tokenResult = token;
+      _updateTokenResult(token);
       _appendEvent(
         'token_refresh -> provider=${token.provider ?? 'none'} available=${token.available}',
       );
@@ -604,6 +619,102 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
     );
   }
 
+  void _restoreCachedTokenResult() {
+    final String? token = _normalizeNullable(
+      SpUtil.getString(_storageCachedToken),
+    );
+    final String? provider = _normalizeNullable(
+      SpUtil.getString(_storageCachedTokenProvider),
+    );
+    final PushSupportStatus supportStatus =
+        enumByNameOrNull(
+          PushSupportStatus.values,
+          SpUtil.getString(_storageCachedTokenSupportStatus),
+        ) ??
+        PushSupportStatus.notInitialized;
+    final bool available =
+        SpUtil.getString(_storageCachedTokenAvailable) == 'true';
+    final String? updatedAtRaw = _normalizeNullable(
+      SpUtil.getString(_storageCachedTokenUpdatedAt),
+    );
+    final DateTime? updatedAt = updatedAtRaw == null
+        ? null
+        : DateTime.tryParse(updatedAtRaw);
+    if (token == null && provider == null && updatedAt == null && !available) {
+      return;
+    }
+    _tokenResult = PushTokenResult(
+      token: token,
+      provider: provider,
+      supportStatus: supportStatus,
+      available: available,
+      lastUpdatedAt: updatedAt,
+    );
+  }
+
+  void _updateTokenResult(PushTokenResult tokenResult) {
+    final PushTokenResult? current = _tokenResult;
+    final PushTokenResult resolved =
+        !_hasUsableToken(tokenResult) && _hasUsableToken(current)
+        ? current!
+        : tokenResult;
+    _tokenResult = resolved;
+    _persistCachedTokenResult(resolved);
+  }
+
+  Future<void> _refreshTokenSnapshot({bool silent = false}) async {
+    try {
+      _updateTokenResult(await _pushKit.getToken());
+      await refreshPlatformInfo();
+      notifyListeners();
+    } on PushKitException catch (error) {
+      _lastError = error;
+      if (!silent) {
+        _appendEvent('token_error -> ${error.code}: ${error.message}');
+      }
+      notifyListeners();
+    }
+  }
+
+  void _persistCachedTokenResult(PushTokenResult tokenResult) {
+    final String? token = _normalizeNullable(tokenResult.token);
+    final String? provider = _normalizeNullable(tokenResult.provider);
+    if (token == null) {
+      SpUtil.remove(_storageCachedToken);
+    } else {
+      SpUtil.putString(_storageCachedToken, token);
+    }
+    if (provider == null) {
+      SpUtil.remove(_storageCachedTokenProvider);
+    } else {
+      SpUtil.putString(_storageCachedTokenProvider, provider);
+    }
+    SpUtil.putString(
+      _storageCachedTokenSupportStatus,
+      tokenResult.supportStatus.name,
+    );
+    SpUtil.putString(
+      _storageCachedTokenAvailable,
+      tokenResult.available ? 'true' : 'false',
+    );
+    final DateTime? updatedAt = tokenResult.lastUpdatedAt;
+    if (updatedAt == null) {
+      SpUtil.remove(_storageCachedTokenUpdatedAt);
+    } else {
+      SpUtil.putString(
+        _storageCachedTokenUpdatedAt,
+        updatedAt.toUtc().toIso8601String(),
+      );
+    }
+  }
+
+  bool _hasUsableToken(PushTokenResult? tokenResult) {
+    return tokenResult != null &&
+        tokenResult.available &&
+        _normalizeNullable(tokenResult.token) != null &&
+        _normalizeNullable(tokenResult.provider) != null;
+  }
+
   void _persistSyncedIdentity({
     required String? token,
     required String? userId,
@@ -760,11 +871,15 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
     final PushPermissionStatus previousPermissionStatus = _permissionStatus;
     await refreshPlatformInfo();
     await _flushPendingDeactivateIfNeeded();
+    await _refreshTokenSnapshot(silent: true);
     if (config.autoRefreshTokenOnResume &&
         _shouldRefreshTokenAfterPermissionChange(previousPermissionStatus)) {
       await fetchToken(syncAfterFetch: false, silent: true);
     }
-    await _syncInstallationState(reason: 'app_resumed');
+    await _syncInstallationState(
+      forceUpsert: _hasUsableToken(_tokenResult),
+      reason: 'app_resumed',
+    );
   }
 
   @override
