@@ -1,6 +1,6 @@
 name: push_kit_platform_interface
 description: Platform contracts and shared models for the push_kit federated plugin.
-version: 0.1.0
+version: 0.8.0
 publish_to: none
 
 environment:

@@ -1,3 +1,9 @@
+## 0.8.0
+
+- Migrate Android Gradle setup for Flutter SDK 3.44.2.
+- Remove direct `kotlin-android` plugin application from the local plugin module.
+- Use Kotlin compiler options with JVM 17 and keep the example app aligned with the plugin minSdk.
+
 ## 0.0.1
 
 * TODO: Describe initial release.

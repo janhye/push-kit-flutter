@@ -4,7 +4,7 @@
 #
 Pod::Spec.new do |s|
   s.name             = 'push_kit_ios'
-  s.version          = '0.1.0'
+  s.version          = '0.8.0'
   s.summary          = 'APNs-based iOS implementation for push_kit.'
   s.description      = <<-DESC
 Reusable APNs bridge for the push_kit federated plugin.
@@ -13,7 +13,7 @@ Reusable APNs bridge for the push_kit federated plugin.
   s.license          = { :file => '../LICENSE' }
   s.author           = { 'China Sky' => 'engineering@chinasky.com' }
   s.source           = { :path => '.' }
-  s.source_files = 'Classes/**/*'
+  s.source_files = 'push_kit_ios/Sources/push_kit_ios/**/*'
   s.dependency 'Flutter'
   s.platform = :ios, '13.0'
 
@@ -21,5 +21,5 @@ Reusable APNs bridge for the push_kit federated plugin.
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES', 'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'i386' }
   s.swift_version = '5.0'
 
-  s.resource_bundles = {'push_kit_ios_privacy' => ['Resources/PrivacyInfo.xcprivacy']}
+  s.resource_bundles = {'push_kit_ios_privacy' => ['push_kit_ios/Sources/push_kit_ios/PrivacyInfo.xcprivacy']}
 end
