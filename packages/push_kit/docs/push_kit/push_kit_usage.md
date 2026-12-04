@@ -60,16 +60,9 @@
 
 ### 步骤 1：依赖 package
 
-```yaml
-dependencies:
-  push_kit:
-    git:
-      url: https://github.com/janhye/push-kit-flutter.git
-      ref: v0.6.0
-      path: packages/push_kit
-```
+[按仓库说明添加 Git 依赖](../../../../README.md#安装)，并完成[宿主应用的平台配置](../../../../README.md#平台支持)。
 
-如果你只想拿到底层 token、消息流、点击流，也只需要这一个依赖。
+只需要设备 token、消息流和点击流的应用可以直接使用[快速开始](../../../../README.md#快速开始)。以下步骤适用于需要对接 Push Service App API 的应用。
 
 ### 步骤 2：先准备 Push Service App 侧配置
 

@@ -1,15 +1,7 @@
 # push_kit_android
 
-A new Flutter plugin project.
+`push_kit_android` 是 [`push_kit`](../push_kit/README.md) 的 Android 实现，通过 Firebase Cloud Messaging（FCM）处理设备 token、消息和通知点击。Flutter 会自动注册这个实现。
 
-## Getting Started
+宿主应用需要 Android API 26 或更高版本、Google Play 服务和 Firebase 配置。华为、小米、OPPO 和 vivo 的 provider 目前是预留接口。参见[宿主应用配置](../../README.md#平台支持)。
 
-This project is a starting point for a Flutter
-[plug-in package](https://flutter.dev/to/develop-plugins),
-a specialized package that includes platform-specific implementation code for
-Android and/or iOS.
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
-
+本包采用 [Apache License 2.0](LICENSE)。

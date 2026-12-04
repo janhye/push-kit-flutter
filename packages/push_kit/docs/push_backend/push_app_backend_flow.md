@@ -19,7 +19,7 @@
 - `installation_id` 是设备安装实例主键
 - App 侧 installation 生命周期接口与客户端事件上报都需要携带 tenant-scoped ingest Bearer Token
 - 业务后端的消息创建与查询接口需要 `Authorization: Bearer <token>`，并命中对应 `tenant_id + app_id`
-- 这些 Bearer Token 推荐通过 `push-admin` 的 `POST /admin/api/tenants/:tenant_id/api-keys` 生成，并按用途拆分 scope
+- 向 Push Service 提供方获取对应的 Bearer Token，并按调用方需要的 scope 分配凭证
 - scoped 路径请求体不再接受 `app_id`
 - `push_token = null` 是合法状态，表示当前 installation 暂时不可接收推送，但 installation 仍然有效
 

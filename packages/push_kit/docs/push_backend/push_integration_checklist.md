@@ -17,13 +17,6 @@
 - 按角色拆分的 Bearer Token 或 API key（例如 `push:ingest`、`push:send`、`push:read`、`push:provider_receipt`）
 - 联调环境说明，例如 `dev` / `staging` / `prod`
 
-如果你自己负责准备凭证，推荐走后台接口而不是直接写库：
-
-- 先登录 `push-admin`
-- 再调用 `POST /admin/api/tenants/:tenant_id/api-keys`
-- 请求体至少提供 `label` 与 `scopes`，可选 `allowed_app_ids`
-- 响应中的 `data.token` 会一次性返回 `<key_id>.<secret>`；需要立即保存到调用方配置
-
 建议同时明确以下约定，避免联调时反复对口：
 
 - `installation_id` 的生成与持久化规则
@@ -125,5 +118,4 @@ App 联调前自查：
   查看 [push_public_api.md](./push_public_api.md)
 - 要看调用时机和状态流转：
   查看 [push_app_backend_flow.md](./push_app_backend_flow.md)
-- 要做 provider 配置、后台管理或排障查询：
-  查看 [push_admin_api.md](./push_admin_api.md)
+- 需要配置 provider 或排查服务端问题时，联系 Push Service 提供方。

@@ -1,17 +1,13 @@
-# push_kit_example
+# push_kit 示例应用
 
-Demonstrates how to use the push_kit plugin.
+示例应用展示如何初始化 `PushKit` 并查询当前平台、推送支持状态、活跃 provider 和 token 是否可用。
 
-## Getting Started
+从仓库根目录执行以下命令，然后选择已连接的 Android 或 iOS 设备。
 
-This project is a starting point for a Flutter application.
+```sh
+cd packages/push_kit/example
+flutter pub get
+flutter run
+```
 
-A few resources to get you started if this is your first Flutter project:
-
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+测试 FCM 或 APNs 前，请按[平台支持](../../../README.md#平台支持)配置示例应用。测试 iOS 时，在 Xcode 中为 `Runner` target 选择自己的签名团队并添加 **Push Notifications** capability。需要演示通知授权和事件订阅时，可参考[快速开始](../../../README.md#快速开始)，按应用需要调用 `requestPermission()` 并监听推送事件。

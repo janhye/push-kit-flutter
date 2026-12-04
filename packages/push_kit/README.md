@@ -1,54 +1,15 @@
 # push_kit
 
-`push_kit` 是面向业务 app 的统一推送入口，封装了：
+`push_kit` 是 [Push Kit for Flutter](../../README.md) 的应用入口，统一封装 Android FCM 和 iOS APNs。宿主应用只需依赖这个包，Flutter 会自动选择对应的平台实现。
 
-- 底层 federated plugin 能力
-- 可选的 app support 接入层
+从 Git 接入前，请按[仓库安装说明](../../README.md#安装)添加依赖，并完成[宿主应用的平台配置](../../README.md#平台支持)。[快速开始](../../README.md#快速开始)提供初始化和获取 token 的示例。
 
-业务侧通常只需要依赖这一个 package：
+| Dart 入口 | 用途 |
+| --- | --- |
+| `package:push_kit/push_kit.dart` | 初始化、权限、设备 token、平台状态、消息与点击事件 |
+| `package:push_kit/push_kit_support.dart` | 可选的 installation 与 token 同步、登录和登出状态刷新、通知事件回传 |
+| `package:push_kit/push_kit_support_debug.dart` | 可选的 `PushKitDebugPage`，用于查看权限、token 和同步状态 |
 
-```yaml
-dependencies:
-  push_kit: ^0.3.0
-```
+参见[接入指南](docs/push_kit/push_kit_usage.md)、[服务端 App API](docs/push_backend/push_public_api.md)和[示例应用](example/README.md)。
 
-## 两个入口
-
-- `package:push_kit/push_kit.dart`
-  负责底层推送能力：`init()`、`requestPermission()`、`getToken()`、消息流、点击流、平台状态查询。
-- `package:push_kit/push_kit_support.dart`
-  负责通用接入流程：权限申请时机、installation/token 同步、登录登出状态刷新、通知事件回传。
-
-## 最小示例
-
-```dart
-import 'package:push_kit/push_kit.dart';
-
-final PushKit pushKit = PushKit.instance;
-
-await pushKit.init();
-final PushPermissionStatus permission = await pushKit.requestPermission();
-final PushTokenResult token = await pushKit.getToken();
-
-pushKit.onMessage.listen((PushMessage message) {
-  // Handle message.
-});
-```
-
-如果你的 app 还需要后端同步、installation 生命周期管理和通用 support 流程，继续引入：
-
-```dart
-import 'package:push_kit/push_kit_support.dart';
-```
-
-如果你还需要一个现成的 support 调试页，可以额外引入：
-
-```dart
-import 'package:push_kit/push_kit_support_debug.dart';
-```
-
-## 完整接入文档
-
-完整接入方式、分层建议、后端接口约定、运行时配置示例见：
-
-- [docs/push_kit/push_kit_usage.md](docs/push_kit/push_kit_usage.md)
+本包采用 [Apache License 2.0](LICENSE)。

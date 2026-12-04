@@ -68,10 +68,7 @@ Authorization: Bearer <token>
 
 说明：
 
-- 推荐通过 `push-admin` 的 `POST /admin/api/tenants/:tenant_id/api-keys` 生成这类 Bearer Token
-- 创建 tenant API key 时，请求体至少包含 `label` 与 `scopes`，可选 `allowed_app_ids`
-- 创建成功后，admin 接口响应里的 `data.token` 会一次性返回 `<key_id>.<secret>`；后续不会再回显 secret
-- 当 `allowed_app_ids` 为空时，表示该 token 在当前 tenant 下对所有 app 通配
+- 向 Push Service 提供方获取适用于目标 `tenant_id`、`app_id` 和接口 scope 的 Bearer Token。
 - `GET /v1/push/health` 与 `GET /v1/push/metrics` 不要求上述业务 scope。
 
 ### 4. 路径作用域
