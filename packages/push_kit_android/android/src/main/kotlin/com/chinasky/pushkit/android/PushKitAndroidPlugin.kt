@@ -34,6 +34,21 @@ class PushKitAndroidPlugin :
     private var permissionResult: MethodChannel.Result? = null
     private var bootstrapStarted = false
 
+    @Suppress("DEPRECATION")
+    private val packageInfo by lazy {
+        runCatching {
+            applicationContext.packageManager.getPackageInfo(applicationContext.packageName, 0)
+        }.getOrNull()
+    }
+
+    @Suppress("DEPRECATION")
+    private val buildNumber by lazy {
+        packageInfo?.let {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) it.longVersionCode.toString()
+            else it.versionCode.toString()
+        }
+    }
+
     private val permissionRequestCode = 42420
     private val initTimeoutMs = 4_000L
     private val tokenTimeoutMs = 6_000L
@@ -84,6 +99,13 @@ class PushKitAndroidPlugin :
 
             "requestPermission" -> requestPermission(result)
             "getToken" -> getToken(result)
+            "getPushStorageDirectory" -> {
+                try {
+                    result.success(applicationContext.noBackupFilesDir.absolutePath)
+                } catch (_: Exception) {
+                    result.error("push_storage_unavailable", "Cannot open private app storage.", null)
+                }
+            }
             "getPlatformInfo" -> result.success(refreshPlatformSnapshot())
             else -> result.notImplemented()
         }
@@ -275,6 +297,8 @@ class PushKitAndroidPlugin :
         val snapshot =
             mapOf(
                 "platform" to "android",
+                "appVersion" to packageInfo?.versionName,
+                "buildNumber" to buildNumber,
                 "manufacturer" to manufacturer,
                 "brand" to brand,
                 "model" to model,

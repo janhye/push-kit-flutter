@@ -57,6 +57,19 @@ public class PushKitIosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UN
       requestPermission(result: result)
     case "getToken":
       result(buildTokenResult())
+    case "getPushStorageDirectory":
+      do {
+        var directory = try FileManager.default.url(
+          for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+          .appendingPathComponent("PushKit", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try directory.setResourceValues(values)
+        result(directory.path)
+      } catch {
+        result(FlutterError(code: "push_storage_unavailable", message: "Cannot open private app storage.", details: nil))
+      }
     case "getPlatformInfo":
       result(buildPlatformInfo())
     default:
@@ -191,6 +204,9 @@ public class PushKitIosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UN
 
     return sanitizeDictionary([
       "platform": "ios",
+      "appVersion": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+      "buildNumber": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+      "apnsEnvironment": ApnsEnvironment.current?.rawValue,
       "manufacturer": "Apple",
       "brand": "Apple",
       "model": device.model,
@@ -217,6 +233,7 @@ public class PushKitIosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UN
     let hasToken = !(apnsToken?.isEmpty ?? true)
     return sanitizeDictionary([
       "token": apnsToken,
+      "apnsEnvironment": ApnsEnvironment.current?.rawValue,
       "provider": "apns",
       "supportStatus": hasToken ? "supported" : supportStatus,
       "available": hasToken,

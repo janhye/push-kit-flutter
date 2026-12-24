@@ -2,6 +2,9 @@ typedef PushPayload = Map<String, Object?>;
 
 enum PushPlatform { android, ios, unknown }
 
+/// APNs routing environment of the signed iOS app.
+enum PushApnsEnvironment { sandbox, production }
+
 enum PushPermissionStatus {
   notDetermined,
   denied,
@@ -230,6 +233,7 @@ class PushTokenResult {
   const PushTokenResult({
     this.token,
     this.provider,
+    this.apnsEnvironment,
     required this.supportStatus,
     required this.available,
     this.lastUpdatedAt,
@@ -241,6 +245,10 @@ class PushTokenResult {
     return PushTokenResult(
       token: map['token']?.toString(),
       provider: map['provider']?.toString(),
+      apnsEnvironment: enumByNameOrNull(
+        PushApnsEnvironment.values,
+        map['apnsEnvironment'],
+      ),
       supportStatus:
           enumByNameOrNull(PushSupportStatus.values, map['supportStatus']) ??
           PushSupportStatus.unavailable,
@@ -253,6 +261,7 @@ class PushTokenResult {
 
   final String? token;
   final String? provider;
+  final PushApnsEnvironment? apnsEnvironment;
   final PushSupportStatus supportStatus;
   final bool available;
   final DateTime? lastUpdatedAt;
@@ -263,6 +272,7 @@ class PushTokenResult {
     return <String, Object?>{
       'token': token,
       'provider': provider,
+      if (apnsEnvironment != null) 'apnsEnvironment': apnsEnvironment!.name,
       'supportStatus': supportStatus.name,
       'available': available,
       'lastUpdatedAt': _dateTimeToEpoch(lastUpdatedAt),
@@ -284,6 +294,9 @@ class PushPlatformInfo {
     required this.fcmTokenAvailable,
     required this.networkDegraded,
     required this.providerCandidates,
+    this.apnsEnvironment,
+    this.appVersion,
+    this.buildNumber,
     required this.supportStatus,
     required this.permissionStatus,
     this.activeProvider,
@@ -309,6 +322,12 @@ class PushPlatformInfo {
                 .map(PushCapability.fromMap)
                 .toList(growable: false)
           : const <PushCapability>[],
+      apnsEnvironment: enumByNameOrNull(
+        PushApnsEnvironment.values,
+        map['apnsEnvironment'],
+      ),
+      appVersion: map['appVersion']?.toString(),
+      buildNumber: map['buildNumber']?.toString(),
       supportStatus:
           enumByNameOrNull(PushSupportStatus.values, map['supportStatus']) ??
           PushSupportStatus.notInitialized,
@@ -332,6 +351,9 @@ class PushPlatformInfo {
   final bool fcmTokenAvailable;
   final bool networkDegraded;
   final List<PushCapability> providerCandidates;
+  final PushApnsEnvironment? apnsEnvironment;
+  final String? appVersion;
+  final String? buildNumber;
   final PushSupportStatus supportStatus;
   final PushPermissionStatus permissionStatus;
   final String? activeProvider;
@@ -348,6 +370,9 @@ class PushPlatformInfo {
       'fcmTokenAvailable': fcmTokenAvailable,
       'networkDegraded': networkDegraded,
       'providerCandidates': providerCandidates.map((e) => e.toMap()).toList(),
+      if (apnsEnvironment != null) 'apnsEnvironment': apnsEnvironment!.name,
+      if (appVersion != null) 'appVersion': appVersion,
+      if (buildNumber != null) 'buildNumber': buildNumber,
       'supportStatus': supportStatus.name,
       'permissionStatus': permissionStatus.name,
       'activeProvider': activeProvider,

@@ -57,6 +57,33 @@ void main() {
       );
     });
 
+    test('iOS channel keeps the APNs environment and build metadata', () {
+      final info = PushPlatformInfo.fromMap({
+        'platform': 'ios',
+        'apnsEnvironment': 'sandbox',
+        'appVersion': '2.1.3',
+        'buildNumber': '102',
+      });
+      expect(info.toMap(), containsPair('apnsEnvironment', 'sandbox'));
+      expect(info.toMap(), containsPair('appVersion', '2.1.3'));
+      expect(info.toMap(), containsPair('buildNumber', '102'));
+      for (final environment in ['production', 'sandbox']) {
+        final result = PushTokenResult.fromMap({
+          'provider': 'apns',
+          'apnsEnvironment': environment,
+          'token': 'fixture',
+          'available': true,
+        });
+        expect(result.toMap(), containsPair('apnsEnvironment', environment));
+      }
+      for (final invalid in [null, 'debug', '', 'Production']) {
+        expect(
+          PushTokenResult.fromMap({'apnsEnvironment': invalid}).toMap(),
+          isNot(contains('apnsEnvironment')),
+        );
+      }
+    });
+
     test('default platform stays unsupported', () async {
       final PushPlatformInfo info = await DefaultPushKitPlatform()
           .getPlatformInfo();

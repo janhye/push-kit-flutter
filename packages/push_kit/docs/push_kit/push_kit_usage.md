@@ -195,18 +195,59 @@ class AppPushService extends PushKitSupportService {
 ### 步骤 4：应用启动时初始化
 
 ```dart
-await SpUtil.getInstance();
+WidgetsFlutterBinding.ensureInitialized();
 AppPushService.instance.start();
 ```
 
-`start()` 之后，support 层会自动处理：
+升级时重新构建并安装 App，使 Dart 和原生插件一起更新。已有的 `await SpUtil.getInstance()` 可保留。从 0.9.0 起，组件在需要迁移时自行初始化旧存储。原有 `start()` 调用保持同步。若业务立即需要安装 ID，在 `start()` 后使用以下方式读取。
+
+```dart
+final service = AppPushService.instance;
+await service.ready;
+if (service.installationId.isNotEmpty) {
+  // 此时可以使用已持久化的 ID。
+}
+```
+
+`ready` 等待本轮初始化和首次同步尝试结束，不能用它判断服务端是否接收了推送。安装 ID 读取成功之前，`installationId` 返回空字符串。存储不可用或已损坏时，`lastError.code` 为 `push_storage_unavailable`，组件暂停依赖安装 ID 的请求。存储恢复后可再次调用 `start()`。
+
+首次升级请使用原来的推送配置。0.8.0 的数据没有服务地址、租户和 App 信息。组件在启动时读取旧数据，保留安装 ID、安装状态及待重试的退出操作。首次迁移完成前，建议等待 `ready` 后再清空业务偏好。若目录暂时不可用，同一 Dart 隔离区的新服务实例可以接续迁移。写盘前若进程被终止，内存中的副本也会丢失。
+
+新版本按服务地址、租户和 App 分开保存 Token 和停用状态。域名大小写、默认端口和末尾斜线的变化不产生新目标。路径、租户和 App ID 仍区分大小写。多个实例共用一个安装 ID，写入前重新读取磁盘并核对目标的版本。退出先写入本地，再请求服务端。
+
+后续状态保存在 App 专属的非缓存目录中，iOS 排除系统备份，Android 使用 no-backup 目录。清空业务偏好、登录、退出和刷新 token 都不会重建安装 ID。卸载或清除全部应用数据仍可能产生新安装。需要退出登录时继续调用 `deactivateCurrentInstallation()`。
+
+组件自动从 iOS 应用包或 Android 安装包读取版本号和构建号。原有 `appVersionProvider`、`buildNumberProvider` 分别优先，空白或缺失的字段使用系统值。
+
+启动后，support 层自动处理以下操作。
 
 - `init()`
 - 首次权限申请时机
 - installation 首次 `upsert`
 - token 获取与刷新后的重新 `upsert`
-- 冷启动时优先恢复本地 token 快照，再补一次 registration 同步
+- 冷启动时恢复与当前平台和 APNs 环境相符的快照，再同步注册状态
 - App 回到前台时优先刷新 token；有可用 token 时走 `upsert`，否则走 `status`
+
+#### 回滚到 0.8.0
+
+新文件写入并回读成功后，旧偏好只保留迁移标记、安装 ID 和供旧版读取的安装状态。组件移除旧 Token、用户和待办字段，保留业务字段。恢复到另一台手机时，仅有迁移标记和旧偏好不会复用原设备的安装 ID。
+
+对于只使用一个生产目标的 App，先停止新的注册操作，等待 `ready` 和退出重试完成，再执行 `await service.prepareForRollback()`。这个可选方法会补写清空偏好时丢失的兼容字段。返回 `false` 时保留新版推送组件。返回 `true` 只表示兼容字段已准备好，之后请勿再清空偏好。
+
+旧版不区分租户、App 和 APNs 环境，也不会读取新文件中的重试操作。0.8.0 的 `handleBackendConfigReady()` 会激活已退出的安装。回滚业务代码时优先保留新版推送组件，尤其是支持 Sandbox、多目标或退出后仍会刷新配置的 App。必须使用 0.8.0 时，业务侧需在未登录时阻止该回调，并保留原生产配置。再次升级后，组件只在唯一目标、同一安装且旧版记录了退出操作时采纳旧版退出状态。
+
+#### iOS 签名与推送环境
+
+`PushKitSupportService` 在 `/installations/upsert` 的请求顶层自动附带 `apns_environment`。Android、无 token 注册及 `/installations/status` 不带该字段。使用组件自带同步时无需新增配置。自行调用服务端注册的 App 应同时读取 `PushTokenResult.apnsEnvironment?.name`，并确认它与 `PushPlatformInfo.apnsEnvironment` 匹配后再提交 APNs token。
+
+| 运行方式 | 注册环境 |
+| --- | --- |
+| iOS 模拟器、描述文件中的 `aps-environment=development` | `sandbox` |
+| `aps-environment=production`、App Store 或 TestFlight 分发 | `production` |
+
+环境由 iOS 原生层识别，Debug 和 Release 构建模式不参与判断。使用开发包前先在服务端为同一 App 启用 Sandbox。发送测试推送时另行指定 `options.apns_environment=sandbox`，无需把发送权限放入移动端。
+
+旧版未记录环境的 APNs 快照和其他环境的快照不会用于注册。组件会等待当前原生 token，避免提前更新旧绑定。若描述文件不可解析或 token 环境不符，检查 `lastError.code` 中的 `apns_environment_mismatch`，核对签名后重新注册。禁止通过删除环境字段重试。开发包覆盖安装正式包且保留本地数据时沿用同一个 ID，服务端按该安装最新注册的 APNs token 投递。
 
 ### 步骤 4.1：按需挂一个通用调试页
 
@@ -254,6 +295,8 @@ await AppPushService.instance.handleLoginStateChanged(
 - 切换账号
 - 当前 `user_id` 发生变化
 
+每次登录成功后请显式调用 `handleLoginStateChanged()`。若启用了 `currentUserIdProvider`，先更新当前用户。若登录时尚未拿到完整配置，收到配置后调用 `handleBackendConfigReady()` 即可继续。用户、已知服务地址、租户或 App 改变时，需要为新目标重新通知登录。仅刷新配置不会恢复已退出的安装。如果升级或切换签名后尚未取得匹配的 APNs token，组件会等待相同登录会话的正确 token 到达后再激活。应用进程重启后，恢复登录态时应再次通知组件。
+
 这个调用会先刷新一次 token 快照，再强制走
 `POST /installations/upsert`，确保 installation 重新激活时会把最新
 `provider / push_token / token_status / token_updated_at` 一并带上。
@@ -266,10 +309,18 @@ await AppPushService.instance.deactivateCurrentInstallation(
 );
 ```
 
-这里要和后端文档保持一致：
+在清除用户和推送配置前调用并等待退出完成。退出后，手动同步、回到前台、刷新 token 和更新配置都不会自行重新激活安装。已经提交的退出操作在服务销毁后仍会继续执行。网络失败时保留目标和退出时间，使用原服务地址、租户和 App 的凭证重试，不把 Bearer 凭证写入安装文件。若存储本身不可用，组件会在当前进程保留待写入的退出操作，恢复存储后请重试。退出尚未送达后端时，服务端仍可能投递消息。
+
+若地址缺失，组件仅在能够确定原目标时补发退出。收到 `push_target_unresolved` 时，恢复原租户、App 和服务地址后重新调用退出。收到 `push_deactivate_unconfirmed` 时，服务端没有确认停用，请检查当前用户和设备时间。本地继续停用，保留原退出时间供重试，直到确认停用或后续显式登录的注册被接受。
+
+业务接入时请区分两种停用原因。
 
 - 退出登录时 `reason` 必须使用 `logout`
-- token 失效场景才使用 `token_invalid`
+- 仅在当前 token 已失效时使用 `token_invalid`。组件会阻止该 token 再次注册，保留登录状态。拿到新 token 后即可重新注册，无需重新登录。
+
+#### 通知回执与切换账号
+
+组件在私有文件中保存最近 128 条通知的渠道、消息 ID、目标和用户对应关系，不保存通知正文或原始载荷。点击旧通知时，目标或用户不匹配就跳过回传。只有单一来源时，才允许回传未见过的点击事件。多个 App 仍处于活跃状态或多实例监听不同目标时，无法确认归属的送达和点击事件也会跳过。切换过目标或用户的设备可能少统计部分仅有点击事件的后台通知。
 
 ## `push_kit_support` 负责哪些后端接口
 

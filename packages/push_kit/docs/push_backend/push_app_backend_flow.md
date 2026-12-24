@@ -40,7 +40,9 @@
 
 关键点：
 
-- 即使当前没有可用 token，也应上报 installation 当前状态
+- 首次安装可先上报无 token 状态。旧 APNs 环境不明或签名环境切换时，等到当前环境的 token 到达再更新绑定
+- 仅 APNs token 注册带顶层 `apns_environment`，开发签名用 `sandbox`，生产签名用 `production`
+- 核对版本号、构建号及清空业务偏好后的安装 ID
 - `platform`、`permission_status`、`support_status`、`installation_status`、`last_seen_at` 是关键必填字段
 - 如果用户已经登录，可以同时上报 `user_id`
 - 如果 token 已刷新，应同时带上最新的 `push_token`、`provider`、`token_status`、`token_updated_at`
@@ -102,7 +104,8 @@ sequenceDiagram
 关键点：
 
 - App 主动退出登录时，`reason` 应使用 `logout`
-- `reason=logout` 时，服务端会处理 installation 停用、binding 清理和 token 状态更新
+- `reason=logout` 时检查 `installation_deactivated`。如果返回 `false`，保留退出操作和原时间戳，避免重试时覆盖新用户的绑定。
+- 使用 support 层时，登录后显式调用 `handleLoginStateChanged()`。配置就绪回调不能单独恢复已退出的安装。
 - `reason=token_invalid` 主要用于 token 失效处理；它只更新 token 状态，不等价于用户退出登录
 
 ```mermaid

@@ -1,3 +1,7 @@
+## 0.9.0
+
+- Report the installed package version and build number, and expose the private no-backup directory.
+
 ## 0.8.0
 
 - Migrate Android Gradle setup for Flutter SDK 3.44.2.

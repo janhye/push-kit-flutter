@@ -4,7 +4,7 @@
 #
 Pod::Spec.new do |s|
   s.name             = 'push_kit_ios'
-  s.version          = '0.8.0'
+  s.version          = '0.9.0'
   s.summary          = 'APNs-based iOS implementation for push_kit.'
   s.description      = <<-DESC
 Reusable APNs bridge for the push_kit federated plugin.

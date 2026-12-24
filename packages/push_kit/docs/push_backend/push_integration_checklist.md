@@ -45,7 +45,9 @@ App 侧需要落实的关键点：
 
 - 首次启动、重新安装、token 刷新、登录用户变化时调用 `upsert`
 - 仅状态变化且 token 未变化时调用 `status`
-- 即使当前没有可用 token，也要上报 installation 当前状态
+- 首次安装可先上报无 token 状态。旧 APNs 环境不明或签名环境切换时，等到当前环境的 token 到达再更新绑定
+- 仅 APNs token 注册带顶层 `apns_environment`，开发签名用 `sandbox`，生产签名用 `production`
+- 核对版本号、构建号及清空业务偏好后的安装 ID
 - 传 `push_token` 时必须同时传 `provider`
 - scoped 路径请求体不要再传 `app_id`
 - 退出登录时必须调用 `deactivate`，且 `reason` 使用 `logout`
@@ -55,6 +57,13 @@ App 侧需要落实的关键点：
 App 联调前自查：
 
 - 是否稳定持久化 `installation_id`
+- 旧版升级时，登录、退出和清理业务偏好后，安装 ID 是否保持一致
+- 退出后，回到前台、刷新 token 或刷新配置是否仍保持停用
+- 再次登录时，是否调用了 `handleLoginStateChanged()`，并在匹配当前签名的 APNs token 到达后恢复注册
+- 切换租户、App 或用户后，旧通知点击及退出重试是否仍与原目标隔离
+- 两个进程并发注册和退出，迟到的注册响应是否不能覆盖已保存的退出状态
+- 服务端返回 `installation_deactivated=false` 时，是否保留未确认的退出，并区分 `token_invalid` 后新 token 的正常注册
+- 计划使用 0.8.0 回滚时，是否核对单一生产目标、安装 ID、退出状态和未完成的操作，并验证未登录时不会调用旧版配置激活逻辑
 - 是否能区分 token 变化和纯状态变化
 - 是否能正确传 `permission_status`、`support_status`、`installation_status`
 - 是否能从通知 payload 中提取 `message_id`
@@ -101,6 +110,8 @@ App 联调前自查：
 6. 业务后端再次查询消息状态，确认聚合状态推进
 7. App 执行退出登录，调用 `installations/deactivate`
 8. 业务后端再次发送，确认该 installation 不再命中
+9. 重新登录并上报当前 token，确认恢复绑定，且同一次安装仍使用原 ID
+10. 使用隔离测试账号指定 `options.apns_environment=sandbox`，确认只命中 Sandbox 设备
 
 ## 5. 最容易漏掉的几件事
 

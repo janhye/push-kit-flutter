@@ -1,3 +1,7 @@
+## 0.9.0
+
+- Resolve the APNs environment, expose signed app version metadata and provide an app-private directory excluded from backup.
+
 ## 0.8.0
 
 - Add Swift Package Manager support using Flutter's iOS plugin package layout.

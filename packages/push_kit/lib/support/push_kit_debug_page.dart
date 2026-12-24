@@ -94,6 +94,10 @@ class _PushKitDebugPageState extends State<PushKitDebugPage> {
                   'support: ${info?.supportStatus.name ?? 'unknown'}',
                   'platform: ${info?.platform.name ?? 'unknown'}',
                   'activeProvider: ${info?.activeProvider ?? 'none'}',
+                  'appVersion: ${_displayValue(info?.appVersion)}',
+                  'buildNumber: ${_displayValue(info?.buildNumber)}',
+                  if (info?.platform == PushPlatform.ios)
+                    'apnsEnvironment: ${info?.apnsEnvironment?.name ?? 'unknown'}',
                   'manufacturer: ${info?.manufacturer ?? 'unknown'}',
                   'brand: ${info?.brand ?? 'unknown'}',
                   'model: ${info?.model ?? 'unknown'}',
@@ -123,6 +127,8 @@ class _PushKitDebugPageState extends State<PushKitDebugPage> {
                 title: 'Token',
                 lines: <String>[
                   'provider: ${token?.provider ?? 'none'}',
+                  if (token?.provider == 'apns')
+                    'tokenEnvironment: ${token?.apnsEnvironment?.name ?? 'unknown'}',
                   'status: ${token?.supportStatus.name ?? 'unknown'}',
                   'available: ${token?.available ?? false}',
                   'token: ${_displaySensitiveValue(token?.token)}',

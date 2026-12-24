@@ -1,7 +1,10 @@
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+
+import 'push_registration_identity.dart';
 
 typedef PushBackendTokenProvider = String? Function();
 typedef PushBackendValueProvider = String? Function();
@@ -67,10 +70,7 @@ class PushBackendConfig {
   String get baseUrl => _resolveValue(baseUrlProvider, _baseUrl) ?? '';
   String get tenantId => _resolveValue(tenantIdProvider, _tenantId) ?? '';
   String get appId => _resolveValue(appIdProvider, _appId) ?? '';
-  bool get hasScopedConfig =>
-      _resolveValue(baseUrlProvider, _baseUrl) != null &&
-      _resolveValue(tenantIdProvider, _tenantId) != null &&
-      _resolveValue(appIdProvider, _appId) != null;
+  bool get hasScopedConfig => target.complete;
   bool get hasBearerToken => _resolveValue(bearerTokenProvider, null) != null;
   bool get isReadyForScopedRequests => hasScopedConfig && hasBearerToken;
 
@@ -100,12 +100,18 @@ class PushBackendConfig {
       );
     }
 
-    final String trimmedBase = normalizedBaseUrl.endsWith('/')
-        ? normalizedBaseUrl.substring(0, normalizedBaseUrl.length - 1)
-        : normalizedBaseUrl;
-    return '$trimmedBase'
-        '/v1/tenants/${Uri.encodeComponent(normalizedTenantId)}'
-        '/apps/${Uri.encodeComponent(normalizedAppId)}$path';
+    final target = PushTarget(
+      normalizedBaseUrl,
+      normalizedTenantId,
+      normalizedAppId,
+    );
+    if (!target.complete) {
+      throw const PushBackendClientException(
+        message: 'Invalid push backend address.',
+        code: 'invalid_base_url',
+      );
+    }
+    return '${target.scope}$path';
   }
 
   String resolveBearerToken() {
@@ -118,6 +124,36 @@ class PushBackendConfig {
     }
     return token;
   }
+}
+
+extension PushBackendSnapshot on PushBackendConfig {
+  PushTarget get target => PushTarget(baseUrl, tenantId, appId);
+
+  /// Resolve runtime providers together before asynchronous work begins.
+  PushBackendConfig snapshot() {
+    final token = bearerTokenProvider?.call();
+    return PushBackendConfig(
+      baseUrl: baseUrl,
+      tenantId: tenantId,
+      appId: appId,
+      bearerTokenProvider: () => token,
+    );
+  }
+}
+
+extension PushBackendScopedPost on PushBackendClient {
+  Future<Map<String, dynamic>> postTo(
+    PushBackendConfig target,
+    String path,
+    Map<String, Object?> payload,
+  ) => post(path, _ScopedBody(target, payload));
+}
+
+// Keep the two-argument post override used by custom transports. Routing
+// metadata is deliberately outside the map entries and the JSON body.
+class _ScopedBody extends MapView<String, Object?> {
+  _ScopedBody(this._target, super.map);
+  final PushBackendConfig _target;
 }
 
 class PushBackendClient {
@@ -148,8 +184,9 @@ class PushBackendClient {
     String path,
     Map<String, Object?> payload,
   ) async {
-    final Uri url = Uri.parse(config.resolveScopedUrl(path));
-    final String bearerToken = config.resolveBearerToken();
+    final target = payload is _ScopedBody ? payload._target : config;
+    final Uri url = Uri.parse(target.resolveScopedUrl(path));
+    final String bearerToken = target.resolveBearerToken();
     final Map<String, String> headers = <String, String>{
       'Accept': 'application/json',
       'Content-Type': 'application/json',

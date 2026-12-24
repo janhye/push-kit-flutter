@@ -147,6 +147,7 @@ Authorization: Bearer <token>
 | `provider` | string \| null | 否 | provider 标识；传 `push_token` 时必填 |
 | `active_provider` | string \| null | 否 | 生效中的 provider |
 | `push_token` | string \| null | 否 | 推送 token |
+| `apns_environment` | string \| null | 否 | 仅随非空 APNs token 提交，取值为 `sandbox` 或 `production`。省略时旧 token 保留已知环境，新 token 使用服务端默认地址。 |
 | `token_status` | string \| null | 否 | `active` / `inactive` / `invalid` / `superseded` |
 | `token_updated_at` | string(time) \| null | 否 | token 更新时间 |
 | `permission_status` | string | 是 | 权限状态 |
@@ -200,6 +201,8 @@ Authorization: Bearer <token>
 | --- | --- | --- |
 | `installation_id` | string | 是 |
 | `user_id` | string \| null | 否 |
+| `app_version` | string \| null | 否 |
+| `build_number` | string \| null | 否 |
 | `platform` | string | 是 |
 | `active_provider` | string \| null | 否 |
 | `permission_status` | string | 是 |
@@ -246,7 +249,8 @@ Authorization: Bearer <token>
 
 说明：
 
-- `reason=logout` 时，会停用 installation、清理当前 binding，并把当前 active token 迁移为 `inactive`
+- `reason=logout` 且 `installation_deactivated=true` 时，服务端停用 installation、清理当前 binding，并把当前 active token 迁移为 `inactive`。
+- 用户不匹配或 `deactivated_at` 早于服务端的 `last_seen_at` 时，可能返回 HTTP 200 和 `processed=true`，同时 `installation_deactivated=false`。此时不能将退出记为成功。
 - `reason=token_invalid` 时，仅会把当前 active token 迁移为 `invalid`；`installation_deactivated` 与 `binding_cleared` 可能仍为 `false`
 
 ### POST /v1/tenants/:tenant_id/apps/:app_id/messages
@@ -286,6 +290,11 @@ Authorization: Bearer <token>
 | `dedupe_key` | string \| null |
 | `collapse_key` | string \| null |
 | `ttl_seconds` | integer \| null |
+| `apns_environment` | string \| null |
+
+业务后端发送测试推送时，设置 `"options": {"apns_environment": "sandbox"}`。显式传 `sandbox` 或 `production` 仅匹配相应环境的 APNs 设备，不投递到 Android。值无效、App 或所选环境未启用时，服务端返回 HTTP 400（`4001002`），不会改投其他环境。省略或传 `null` 时，新 App 默认使用生产环境，已有 APNs 配置的 App 沿用原地址，其他渠道按原规则发送。
+
+设备注册使用请求体顶层的 `apns_environment`，且只随非空 APNs token 提交。创建消息只在 `options` 内指定一次。不要把环境放到 URL 参数或 `message.data` 中。发送接口由业务后端调用。
 
 成功响应 `data`：
 

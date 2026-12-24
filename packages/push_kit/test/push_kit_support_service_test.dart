@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -67,21 +69,84 @@ const PushPlatformInfo _platformInfo = PushPlatformInfo(
   supportStatus: PushSupportStatus.supported,
   permissionStatus: PushPermissionStatus.authorized,
   activeProvider: 'fcm',
+  appVersion: '3.1',
+  buildNumber: '206',
 );
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('PushKitSupportService', () {
+    late Directory directory;
+    const channel = MethodChannel(PushKitChannels.method);
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    tearDown(() async {
+      messenger.setMockMethodCallHandler(channel, null);
+      await directory.delete(recursive: true);
+    });
     setUp(() async {
+      directory = await Directory.systemTemp.createTemp('push-android-test');
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'getPushStorageDirectory');
+        return directory.path;
+      });
       SharedPreferences.setMockInitialValues(<String, Object>{});
       await SpUtil.getInstance();
-      await _clearPushStorage();
+      // SpUtil also caches the preferences singleton across tests.
+      await SpUtil.clear();
     });
 
-    testWidgets('reactivation after logout upserts cached token on login', (
-      WidgetTester tester,
-    ) async {
+    test(
+      'legacy Android ID and usable FCM snapshot survive an offline upgrade',
+      () async {
+        await SpUtil.putString('push.installation_id', 'previous-installation');
+        await SpUtil.putString('push.cached_token', 'previous-fcm');
+        await SpUtil.putString('push.cached_token_provider', 'fcm');
+        await SpUtil.putString('push.cached_token_support_status', 'supported');
+        await SpUtil.putString('push.cached_token_available', 'true');
+        final platform = _FakePushKitPlatform(
+          platformInfo: _platformInfo,
+          tokenProvider: () async =>
+              throw const PushKitException(code: 'offline', message: 'offline'),
+        );
+        PushKitPlatform.instance = platform;
+        final calls = <Map<String, dynamic>>[];
+        final api = PushBackendClient(
+          config: PushBackendConfig(
+            baseUrl: 'https://example.invalid',
+            tenantId: 'fixture',
+            appId: 'app',
+            bearerTokenProvider: () => 'fixture',
+          ),
+          client: MockClient((request) async {
+            calls.add(jsonDecode(request.body) as Map<String, dynamic>);
+            return http.Response('{"code":0,"message":"ok"}', 200);
+          }),
+        );
+        final config = PushKitSupportConfig(
+          backendClient: api,
+          autoRequestPermission: false,
+        );
+        final initial = PushKitSupportService(config: config)..start();
+        await initial.ready;
+        initial.dispose();
+        await SpUtil.clear();
+        final restarted = PushKitSupportService(config: config)..start();
+        await restarted.ready;
+        restarted.dispose();
+        await platform.dispose();
+        expect(calls, hasLength(2));
+        for (final body in calls) {
+          expect(body['installation_id'], 'previous-installation');
+          expect(body['push_token'], 'previous-fcm');
+          expect(body['provider'], 'fcm');
+          expect(body, isNot(contains('apns_environment')));
+        }
+      },
+    );
+
+    test('reactivation after logout upserts cached token on login', () async {
       final List<_RecordedRequest> requests = <_RecordedRequest>[];
       String? currentUserId = 'user-a';
       final PushBackendClient backendClient = PushBackendClient(
@@ -121,7 +186,7 @@ void main() {
         ),
       );
       initialService.start();
-      await _pumpAsync(tester);
+      await initialService.ready;
       await initialService.deactivateCurrentInstallation(reason: 'logout');
       initialService.dispose();
       await initialPlatform.dispose();
@@ -147,15 +212,17 @@ void main() {
         ),
       );
       restartedService.start();
-      await tester.pump();
+      await restartedService.ready;
 
       await restartedService.handleLoginStateChanged(reason: 'user_login');
-      await _pumpAsync(tester);
 
       final _RecordedRequest request = requests.last;
       expect(request.url.path, endsWith('/installations/upsert'));
       expect(request.payload['user_id'], 'user-b');
       expect(request.payload['provider'], 'fcm');
+      expect(request.payload, isNot(contains('apns_environment')));
+      expect(request.payload['app_version'], '3.1');
+      expect(request.payload['build_number'], '206');
       expect(request.payload['push_token'], 'token-1');
       expect(request.payload['token_status'], 'active');
       expect(request.payload['installation_status'], 'active');
@@ -164,9 +231,7 @@ void main() {
       await restartedPlatform.dispose();
     });
 
-    testWidgets('resume with cached token forces installation upsert', (
-      WidgetTester tester,
-    ) async {
+    test('resume with cached token forces installation upsert', () async {
       final List<_RecordedRequest> requests = <_RecordedRequest>[];
       final PushBackendClient backendClient = PushBackendClient(
         config: PushBackendConfig(
@@ -204,7 +269,7 @@ void main() {
         ),
       );
       warmService.start();
-      await _pumpAsync(tester);
+      await warmService.ready;
       warmService.dispose();
       await warmPlatform.dispose();
 
@@ -227,15 +292,26 @@ void main() {
         ),
       );
       resumedService.start();
-      await _pumpAsync(tester);
+      await resumedService.ready;
       requests.clear();
 
+      final resumed = Completer<void>();
+      resumedService.addListener(() {
+        if (resumedService.lastSyncAction == 'upsert:app_resumed' &&
+            !resumedService.isSyncing &&
+            !resumed.isCompleted) {
+          resumed.complete();
+        }
+      });
       resumedService.didChangeAppLifecycleState(AppLifecycleState.resumed);
-      await _pumpAsync(tester);
+      await resumed.future.timeout(const Duration(seconds: 5));
 
       final _RecordedRequest request = requests.last;
       expect(request.url.path, endsWith('/installations/upsert'));
       expect(request.payload['provider'], 'fcm');
+      expect(request.payload, isNot(contains('apns_environment')));
+      expect(request.payload['app_version'], '3.1');
+      expect(request.payload['build_number'], '206');
       expect(request.payload['push_token'], 'token-1');
       expect(request.payload['token_status'], 'active');
       expect(request.payload['installation_status'], 'active');
@@ -244,32 +320,4 @@ void main() {
       await resumedPlatform.dispose();
     });
   });
-}
-
-Future<void> _pumpAsync(WidgetTester tester) async {
-  await tester.pump();
-  await tester.pump(const Duration(milliseconds: 10));
-}
-
-Future<void> _clearPushStorage() async {
-  const List<String> keys = <String>[
-    'push.installation_id',
-    'push.installation_status',
-    'push.last_synced_token',
-    'push.last_synced_user_id',
-    'push.last_synced_provider',
-    'push.has_synced',
-    'push.last_sync_at',
-    'push.last_sync_action',
-    'push.pending_deactivate_reason',
-    'push.pending_deactivate_user_id',
-    'push.cached_token',
-    'push.cached_token_provider',
-    'push.cached_token_support_status',
-    'push.cached_token_available',
-    'push.cached_token_updated_at',
-  ];
-  for (final String key in keys) {
-    await SpUtil.remove(key);
-  }
 }

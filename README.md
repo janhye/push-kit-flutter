@@ -43,6 +43,8 @@ Future<PushTokenResult> initializePush() async {
 
 客户端 API 可以独立使用。需要同步 installation 和 token、刷新登录或登出状态，或回传通知事件时，可引入 `package:push_kit/push_kit_support.dart`，并配置实现对应 App API 的推送服务端。`package:push_kit/push_kit_support_debug.dart` 提供可选的 `PushKitDebugPage`。
 
+使用 `PushKitSupportService` 时，组件会自动迁移旧安装 ID、读取应用版本并为 APNs 注册指定环境。自建注册请求可读取 `PushTokenResult.apnsEnvironment`。升级和回滚限制见[安装 ID 和签名环境](packages/push_kit/docs/push_kit/push_kit_usage.md#步骤-4应用启动时初始化)。
+
 ## 示例与文档
 
 - [Flutter 示例应用](packages/push_kit/example/README.md) 展示平台状态、当前 provider 和 token 是否可用。
@@ -69,6 +71,14 @@ cd packages/push_kit
 flutter test
 cd ../push_kit_platform_interface
 dart test
+```
+
+在 iOS 或 Android 模拟器上，可以从 `packages/push_kit/example` 运行 `flutter test integration_test/registration_test.dart -d <device-id>`。测试使用本地模拟后端。iOS 环境识别的独立测试可在 macOS 仓库根目录运行。
+
+```sh
+cd packages/push_kit_ios/ios
+swiftc push_kit_ios/Sources/push_kit_ios/ApnsEnvironment.swift Tests/ApnsEnvironmentTests.swift -o /tmp/push-kit-environment-test
+/tmp/push-kit-environment-test
 ```
 
 欢迎通过 GitHub Issues 提交问题。如果是推送接入问题，请附上 Flutter 版本、系统版本、推送 provider 和可复现步骤，并脱敏 token 与日志。[GitHub Issues](https://github.com/janhye/push-kit-flutter/issues)
