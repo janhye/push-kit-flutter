@@ -3,8 +3,6 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:push_kit/push_kit.dart';
 
-import 'push_backend_client.dart';
-
 typedef PushStringValueProvider = String? Function();
 typedef PushForegroundMessageHandler =
     FutureOr<void> Function(PushMessage message);
@@ -14,22 +12,42 @@ typedef PushForegroundMessageHandler =
 /// same user can start another session without an intervening sign-out.
 @immutable
 class PushSession {
+  /// Project an existing auth notifier without adding login/logout hooks.
+  /// Supply a distinct, stable loginId for successive logins of the same ID.
+  static ValueListenable<PushSession> watch(
+    Listenable auth,
+    PushSession Function() read,
+  ) => _AuthChanges(auth, read);
+
+  /// A verified business login whose push recipient still needs to be loaded.
+  /// PushKit.bind will resolve this state, including after an offline start.
+  const PushSession.authenticated({required String loginId})
+    : assert(loginId != ''),
+      loginId = loginId,
+      userId = null,
+      active = false,
+      restoring = true,
+      needsIdentity = true;
+
   const PushSession.user(String id, {this.loginId})
-    : userId = id,
+    : needsIdentity = false,
+      userId = id,
       active = true,
       restoring = false;
-  const PushSession.anonymous()
-    : userId = null,
-      loginId = null,
+  const PushSession.anonymous({this.loginId})
+    : needsIdentity = false,
+      userId = null,
       active = true,
       restoring = false;
   const PushSession.signedOut()
-    : userId = null,
+    : needsIdentity = false,
+      userId = null,
       loginId = null,
       active = false,
       restoring = false;
   const PushSession.restoring()
-    : userId = null,
+    : needsIdentity = false,
+      userId = null,
       loginId = null,
       active = false,
       restoring = true;
@@ -38,6 +56,50 @@ class PushSession {
   final String? loginId;
   final bool active;
   final bool restoring;
+  final bool needsIdentity;
+
+  /// True if these snapshots refer to the same login and resolution state.
+  bool sameAs(PushSession other) =>
+      active == other.active &&
+      restoring == other.restoring &&
+      needsIdentity == other.needsIdentity &&
+      userId == other.userId &&
+      loginId == other.loginId;
+}
+
+final class _AuthChanges extends ChangeNotifier
+    implements ValueListenable<PushSession> {
+  _AuthChanges(this._auth, this._read);
+  final Listenable _auth;
+  final PushSession Function() _read;
+  PushSession? _last;
+
+  @override
+  PushSession get value => _last ?? _read();
+  @override
+  void addListener(VoidCallback listener) {
+    if (!hasListeners) {
+      _last = _read();
+      _auth.addListener(_update);
+    }
+    super.addListener(listener);
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    super.removeListener(listener);
+    if (!hasListeners) {
+      _auth.removeListener(_update);
+      _last = null;
+    }
+  }
+
+  void _update() {
+    final previous = value, next = _read();
+    if (previous.sameAs(next)) return;
+    _last = next;
+    notifyListeners();
+  }
 }
 
 /// An app-owned, previously verified registration or pending logout. Supply
@@ -66,6 +128,30 @@ class PushLegacyBindings {
 typedef PushLegacyLoader =
     Future<PushLegacyBindings> Function(String installationId);
 
+/// Optional compatibility policy for an existing app. Never infer ownership
+/// from a user ID shared by different environments.
+final class PushMigration {
+  const PushMigration({
+    this.originalBackend,
+    this.canAdopt,
+    this.canAdoptPublic,
+    this.loadBindings,
+    this.businessExpiryReasons = const {},
+  });
+
+  /// Optional known pre-upgrade environment, including its dedicated app
+  /// ingest key. Only needed for exits before a business login can resolve.
+  final PushBackendConfig? originalBackend;
+  final bool Function()? canAdopt;
+
+  /// Confirm original environment and absence of private app-owned jobs.
+  final bool Function()? canAdoptPublic;
+  final PushLegacyLoader? loadBindings;
+
+  /// Only for apps where these historical values meant a business logout.
+  final Set<String> businessExpiryReasons;
+}
+
 class PushKitSupportConfig {
   PushKitSupportConfig({
     PushBackendClient? backendClient,
@@ -73,8 +159,9 @@ class PushKitSupportConfig {
     this.currentUserIdProvider,
     this.session,
     this.retainIngestKey = false,
-    this.loadLegacyBindings,
-    this.migrateAuthenticatedInstallation = false,
+    PushLegacyLoader? loadLegacyBindings,
+    bool migrateAuthenticatedInstallation = false,
+    this.migration,
     this.appVersionProvider,
     this.buildNumberProvider,
     this.localeProvider,
@@ -85,7 +172,9 @@ class PushKitSupportConfig {
     this.autoRequestPermission = true,
     this.autoRefreshTokenOnResume = true,
     this.maxEventLogEntries = 40,
-  }) : backendClient =
+  }) : loadLegacyBindings = loadLegacyBindings ?? migration?.loadBindings,
+       _migrateAuthenticatedInstallation = migrateAuthenticatedInstallation,
+       backendClient =
            backendClient ??
            (loadBackend != null && session != null
                ? PushBackendClient(
@@ -98,7 +187,8 @@ class PushKitSupportConfig {
                : throw ArgumentError(
                    'Provide backendClient or session with loadBackend.',
                  )) {
-    if (loadLegacyBindings != null && (!retainIngestKey || session == null)) {
+    if (this.loadLegacyBindings != null &&
+        (!retainIngestKey || session == null)) {
       throw ArgumentError('Legacy import requires managed key retention.');
     }
     if (session == null && loadBackend != null ||
@@ -120,11 +210,15 @@ class PushKitSupportConfig {
   final bool retainIngestKey;
 
   /// Import only authenticated records scoped to the original installation.
+  /// An explicit loader takes precedence over [PushMigration.loadBindings].
   final PushLegacyLoader? loadLegacyBindings;
 
   /// Opt in only if the app's authenticated configuration is authoritative
   /// for its pre-0.9 installation. Unrelated exits are never sent on login.
-  final bool migrateAuthenticatedInstallation;
+  final PushMigration? migration;
+  final bool _migrateAuthenticatedInstallation;
+  bool get migrateAuthenticatedInstallation =>
+      migration?.canAdopt?.call() ?? _migrateAuthenticatedInstallation;
 
   final PushBackendClient backendClient;
   final PushStringValueProvider? currentUserIdProvider;

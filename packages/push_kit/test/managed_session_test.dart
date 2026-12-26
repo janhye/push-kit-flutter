@@ -11,7 +11,6 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:push_kit/push_kit.dart';
 import 'package:push_kit/push_kit_support.dart';
-import 'package:push_kit/push_kit_migration.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:sp_util/sp_util.dart';
@@ -141,6 +140,63 @@ void main() {
     await SpUtil.clear();
     await dir.delete(recursive: true);
   });
+  test(
+    'direct managed configuration honors original target and migration loader',
+    () async {
+      final root = await Directory('${dir.path}/push-kit-v1').create();
+      await File('${root.path}/state.json').writeAsString(
+        jsonEncode({
+          'push.installation_id': 'original',
+          'deferredStop:fixture': jsonEncode({
+            'target': {'base': '', 'tenant': 'tenant', 'app': 'orders'},
+            'user': 'a',
+            'reason': 'logout',
+            'at': '2025-12-01T00:00:00.000Z',
+          }),
+        }),
+      );
+      final original = backend.config.snapshot();
+      app = 'other';
+      session.value = const PushSession.restoring();
+      answer = (_, body) => success({
+        ...applied(body, 1),
+        'result': 'deactivated',
+        'processed': true,
+      });
+      final s = PushKitSupportService(
+        config: PushKitSupportConfig(
+          session: session,
+          backendClient: backend,
+          retainIngestKey: true,
+          migration: PushMigration(
+            originalBackend: original,
+            loadBindings: (id) async => PushLegacyBindings([
+              PushLegacyBinding(
+                installationId: id,
+                config: backend.config,
+                userId: 'b',
+                logoutAt: DateTime.utc(2025),
+              ),
+            ]),
+          ),
+        ),
+      );
+      services.add(s);
+      s.start();
+      await s.ready;
+      expect(calls.map((c) => c.data['user_id']), unorderedEquals(['a', 'b']));
+      expect(
+        calls.singleWhere((c) => c.data['user_id'] == 'a').path,
+        contains('/apps/orders/'),
+      );
+      expect(
+        calls.singleWhere((c) => c.data['user_id'] == 'b').path,
+        contains('/apps/other/'),
+      );
+      expect(s.hasPendingLogout, isFalse);
+    },
+  );
+
   PushKitSupportService create({
     bool retain = false,
     bool upgrade = false,
@@ -167,6 +223,41 @@ void main() {
     services.add(service);
     return service..start();
   }
+
+  test(
+    'restoring retries key removal after a confirmed offline exit',
+    () async {
+      final data = _LockedKeys();
+      FlutterSecureStorage.setMockInitialValues(data);
+      answer = (path, body) => path.endsWith('/deactivate')
+          ? http.Response('', 503)
+          : success(applied(body, 1));
+      final first = create(retain: true);
+      await first.ready;
+      session.value = const PushSession.signedOut();
+      await first.ready;
+      expect(first.hasPendingLogout, isTrue);
+      services.remove(first);
+      first.dispose();
+      session.value = const PushSession.restoring();
+      answer = (path, body) => success({
+        'installation_id': body['installation_id'],
+        'processed': true,
+        'result': 'deactivated',
+        'binding_version': 2,
+      });
+      final second = create(retain: true);
+      await second.ready;
+      expect(second.hasPendingLogout, isFalse);
+      expect(second.lastError?.code, 'push_key_storage_unavailable');
+      expect(data, isNotEmpty);
+      data.locked = false;
+      await second.handleBackendConfigReady();
+      expect(data, isEmpty);
+      expect(second.lastError, isNull);
+      expect(calls, hasLength(3));
+    },
+  );
 
   test(
     'old scoped account journal imports credentials and preserves unattributed entries',

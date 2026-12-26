@@ -1,3 +1,7 @@
+## 0.11.0
+
+- Align the iOS package with Push Kit 0.11.0. The existing APNs session and presentation channels are unchanged.
+
 ## 0.10.0
 
 - Check the recipient before foreground presentation and remove delivered remote notifications on logout.

@@ -3,7 +3,8 @@ import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
-import 'push_kit_support.dart';
+import 'support/push_kit_support_config.dart';
+import 'support/push_backend_client.dart';
 
 /// Import verified entries only. A record with no known destination stays
 /// local and cannot be completed with a different user's credentials.

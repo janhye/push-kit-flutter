@@ -403,15 +403,9 @@ extension _SessionWrites on _PushSessionSync {
         return;
       }
       if (!current()) return;
-      if (op.userId != null &&
-          service.config.migrateAuthenticatedInstallation &&
-          _legacyLookup == null &&
-          store.hasUnscopedInstallation) {
-        // Only a confirmed login can supersede an unattributed old record.
-        // Never submit its user ID, token, or logout to the new endpoint.
-        await store.adoptInstallation(op.target, _epoch!);
-        if (!current()) return;
-      }
+      await _adoptConfirmedLogin(op);
+      if (!current()) return;
+      if (!store.hasUnscopedInstallation) _legacyRequests.clear();
       service._lastError = null;
       try {
         await _keys.remember(

@@ -2,6 +2,25 @@ part of 'push_kit_support_service.dart';
 
 extension _SessionIntent on PushSession {
   String get intent => jsonEncode([active, userId, loginId]);
+
+  bool supersedes(PushSession? previous) =>
+      previous?.loginId != null &&
+      loginId != null &&
+      previous!.loginId != loginId;
+
+  static PushSession? priorLogin(String? encoded) {
+    if (encoded == null) return null;
+    return switch (jsonDecode(encoded)) {
+      [true, final String user, final String? login] => PushSession.user(
+        user,
+        loginId: login,
+      ),
+      [true, null, final String? login] => PushSession.anonymous(
+        loginId: login,
+      ),
+      _ => null,
+    };
+  }
 }
 
 String _operationId() {
@@ -27,11 +46,7 @@ class _PushSessionSync {
   final PushKitSupportService service;
   Future<void> latest = Future.value();
   PushSession get account => service.config.session!.value;
-  bool _sameSession(PushSession state) =>
-      account.active == state.active &&
-      account.restoring == state.restoring &&
-      account.userId == state.userId &&
-      account.loginId == state.loginId;
+  bool _sameSession(PushSession state) => account.sameAs(state);
   PushInstallationStore get store => service._store!;
 
   late final _keys = _SessionKeys(service.config.retainIngestKey);
@@ -49,19 +64,39 @@ class _PushSessionSync {
   static final _empty = PushBackendConfig(baseUrl: '', tenantId: '', appId: '');
   PushBackendConfig? _loaded;
   int _lookupNumber = 0;
+  Future<void>? _identityFlight;
+  PushTokenResult? _pendingToken;
+  bool _retirePrevious = false;
+  PushSession? _lastLogin;
   bool _reloadRejectedKey = false;
   PushBackendConfig? get destination =>
       service.config.loadBackend == null || stopped ? null : _loaded ?? _empty;
   bool _imported = false;
-  int? _legacyLookup;
-  final Set<int> _legacyRequests = {};
+  // Request number → originating session. Each proof stays with its
+  // own request even when explicit refresh creates a new generation.
+  final Map<int, int> _legacyRequests = {};
   bool _migrationPending = false;
   bool _restoring = false;
   PushTapEvent? _coldTap;
+  bool _awaitingFirstConfirmation = true;
   bool deferTap(PushTapEvent tap) {
-    if (stopped ||
-        (!account.restoring && !tap.launchedFromTerminated) ||
-        confirmed == generation) {
+    if (stopped || confirmed == generation) return false;
+    // iOS scene launches may arrive via didReceive without a termination
+    // flag. Hold an addressed first-launch tap until the binding is ready.
+    if (!account.restoring &&
+        !tap.launchedFromTerminated &&
+        !(_awaitingFirstConfirmation &&
+            service.config.session is BindingSession &&
+            tap.message.provider == 'apns')) {
+      return false;
+    }
+    if (account.active &&
+        !PushRecipient.matches(
+          tap.message,
+          account.userId,
+          tap: tap.rawPayload,
+          allowUnaddressed: account.userId == null,
+        )) {
       return false;
     }
     _coldTap = tap;
@@ -69,6 +104,7 @@ class _PushSessionSync {
   }
 
   void _releaseTap() {
+    _awaitingFirstConfirmation = false;
     final tap = _coldTap;
     _coldTap = null;
     if (tap != null) unawaited(service._receive(tap.message, tap: tap));
@@ -153,10 +189,37 @@ class _PushSessionSync {
       _reloadRejectedKey = false;
     }
     final state = forcedStop ? const PushSession.signedOut() : account;
+    if ((state.needsIdentity ||
+            state.active &&
+                _loaded == null &&
+                service.config.session is BindingSession) &&
+        refresh != null) {
+      _pendingToken = refresh;
+    }
+    if (state.needsIdentity && !change && !reload && _identityFlight != null) {
+      return _identityFlight!;
+    }
     if (reload || change || !state.active) _loaded = null;
     final wasRestoring = _restoring;
     _restoring = state.restoring;
-    if (stopped || change && !wasRestoring) _coldTap = null;
+    final previous = _lastLogin;
+    final switched =
+        previous != null &&
+        (state.active || state.needsIdentity) &&
+        (previous.loginId != state.loginId ||
+            state.loginId == null &&
+                previous.active &&
+                state.active &&
+                previous.userId != state.userId);
+    if (stopped || switched || change && !wasRestoring) _coldTap = null;
+    if (stopped || switched || state.restoring && !state.needsIdentity) {
+      _pendingToken = null;
+    }
+    if (stopped) {
+      _lastLogin = null;
+    } else if (state.active || state.needsIdentity) {
+      _lastLogin = state;
+    }
     final op = service._capture();
     final intent = state.intent;
     final localKey = jsonEncode([
@@ -165,11 +228,17 @@ class _PushSessionSync {
       state.restoring,
     ]);
     if (state.loginId != null && localKey == lastIntent) change = false;
+    // A second synchronous notification can supersede the logout task
+    // before it reaches storage. Keep that decision until a plan commits.
+    if (stopped || switched && service.config.session is BindingSession) {
+      _retirePrevious = true;
+    }
     if (change ||
         localKey != lastIntent ||
         invalid ||
         reload && service.config.loadBackend != null) {
       generation++;
+      _identityFlight = null;
       confirmed = null;
       _retryCount = 0;
       _retry?.cancel();
@@ -179,9 +248,11 @@ class _PushSessionSync {
           _present(
             active: false,
             clear:
+                _retirePrevious ||
+                switched ||
                 !state.restoring &&
-                (!state.active ||
-                    lastIntent != null && !wasRestoring && change),
+                    (!state.active ||
+                        lastIntent != null && !wasRestoring && change),
           ),
         );
       }
@@ -199,7 +270,13 @@ class _PushSessionSync {
       invalid: invalid,
       heartbeat: heartbeat,
     );
-    final task = _tail.then((_) => _run(op, attempt));
+    var task = _tail.then((_) => _run(op, attempt));
+    if (state.needsIdentity) {
+      task = task.whenComplete(() {
+        if (_identityFlight == task) _identityFlight = null;
+      });
+      _identityFlight = task;
+    }
     _tail = task.catchError((Object _) {});
     return latest = task;
   }
@@ -249,6 +326,7 @@ class _PushSessionSync {
     final needsStop = _mayBeRegistered(scope);
     return {
       'sessionIntent': const PushSession.signedOut().intent,
+      'privateRecipient': _recipientRecord(scope),
       'recipientHistory': store.rememberRecipients(scope, users),
       'possibleOwners': jsonEncode(users),
       if (_legacyBinding(scope)) 'legacyExit': 'true',
@@ -286,8 +364,14 @@ class _PushSessionSync {
   ) async {
     // A new user's configuration cannot prove where an unscoped exit
     // belongs. Only the original destination may claim a partial record.
-    final original = service._backendClient.config.target;
-    await store.refresh(original);
+    // The binding API resolves its frozen original before identity checks.
+    // A legacy runtime configuration is only available at claim time.
+    if (!service._usesMigrationOrigin) {
+      await store.refresh(
+        service._originalBackend.target,
+        expectedEpoch: _epoch,
+      );
+    }
     if (!live()) return false;
     final nextEpoch = _operationId();
     var clear = false;
@@ -298,10 +382,29 @@ class _PushSessionSync {
       plan: () {
         final changes = <String, Map<String, String?>>{};
         if (!live()) return changes;
+        // A failed refresh cannot create an exit for the same restored
+        // owner. A previously requested exit still has priority.
+        bool waitingForConfig(String scope) {
+          if (service.config.session is! BindingSession ||
+              !state.active ||
+              _retirePrevious ||
+              op.target.complete ||
+              op.userId == null ||
+              store.read(scope, 'sessionIntent') != null ||
+              store.read(scope, PushInstallationStore.pendingReason) ==
+                  'logout') {
+            return false;
+          }
+          final users = _possibleUsers(scope);
+          return users.length == 1 && users.single == op.userId;
+        }
+
         // 0.9 can have multiple historical targets. Retire each active one
         // with credentials scoped to that destination, even on a cold logout.
         for (final target in store.legacyActiveTargets) {
-          if (target.scope == op.scope) continue;
+          if (target.scope == op.scope || waitingForConfig(target.scope)) {
+            continue;
+          }
           // The last owner may only be the last *acknowledged* login.
           // A missing current configuration cannot establish ownership.
           changes[target.scope] = _logout(target.scope, op.at);
@@ -310,11 +413,13 @@ class _PushSessionSync {
         final prior = store.managedTarget;
         if (prior != null &&
             prior.scope != op.scope &&
+            !waitingForConfig(prior.scope) &&
             !changes.containsKey(prior.scope)) {
           final previousIntent = store.read(prior.scope, 'sessionIntent');
           final different =
               op.target.complete || !prior.compatibleWith(op.target);
           if (state.active &&
+              !_retirePrevious &&
               !different &&
               previousIntent == intent &&
               store.read(prior.scope, 'needsBinding') != null) {
@@ -328,6 +433,8 @@ class _PushSessionSync {
           } else if (previousIntent != const PushSession.signedOut().intent &&
               (!state.active ||
                   different ||
+                  _retirePrevious ||
+                  state.supersedes(_SessionIntent.priorLogin(previousIntent)) ||
                   _legacyBinding(prior.scope) ||
                   _possibleUsers(prior.scope).any((id) => id != op.userId))) {
             changes[prior.scope] = _logout(prior.scope, op.at);
@@ -366,6 +473,11 @@ class _PushSessionSync {
               ? _logout(op.scope, op.at)
               : {
                   'sessionIntent': intent,
+                  if (service.config.session is BindingSession)
+                    'privateRecipient': _recipientRecord(
+                      op.scope,
+                      active: state,
+                    ),
                   if (legacy) 'legacyExit': 'true',
                   if (read('sessionIntent') == null &&
                       _mayBeRegistered(op.scope))
@@ -430,7 +542,7 @@ class _PushSessionSync {
     ) = attempt;
     bool live() =>
         generation == sequence &&
-        (!state.active ||
+        (!state.active && !state.needsIdentity ||
             (!service._disposed &&
                 _sameSession(state) &&
                 service._current(op)));
@@ -452,9 +564,18 @@ class _PushSessionSync {
         await reservation;
         if (!current()) return;
       }
-      if (state.restoring) return;
       final migration = _planning.then((_) async {
         try {
+          // A verified original destination can clear matching old exits
+          // even when the next business identity must be rejected.
+          if (current() &&
+              service._usesMigrationOrigin &&
+              service._originalBackend.target.complete) {
+            await store.refresh(
+              service._originalBackend.target,
+              expectedEpoch: _epoch,
+            );
+          }
           await _importBindings(current);
           if (current()) _migrationPending = false;
         } catch (_) {
@@ -467,60 +588,95 @@ class _PushSessionSync {
       _planning = migration.catchError((Object _) {});
       await migration;
       if (!current()) return;
-      if (state.userId != null && op.userId == null) {
-        _error('push_invalid_user');
+      final identityError = _identityError(state, op);
+      if (identityError != null) {
+        // A bad profile cannot start a login or cancel an older logout.
+        // Only a separately observed exit or new login may retire the owner.
+        if (service.config.session is BindingSession &&
+            (_retirePrevious || state.supersedes(_storedLogin))) {
+          await _planPreviousExit(op, state, current);
+          if (!current()) return;
+        }
+        await _resumeExits(op, current);
+        if (current()) _error(identityError);
         return;
       }
       final loader = service.config.loadBackend;
-      if (state.active && loader != null) {
-        if (_loaded?.isReadyForScopedRequests != true) {
-          PushBackendConfig? result;
-          final number = ++_lookupNumber;
-          if (service.config.migrateAuthenticatedInstallation &&
-              _sameLegacyOwner(state)) {
-            _legacyLookup ??= sequence;
-            if (_legacyLookup == sequence) _legacyRequests.add(number);
-          }
-          try {
-            final lookup = loader(state)
-                .then((value) => value?.snapshot())
-                .then((config) {
-                  if (config?.isReadyForScopedRequests != true) {
-                    _releaseLookup(sequence, number);
-                  }
-                  return config;
-                });
-
-            result = await lookup.timeout(
-              const Duration(seconds: 10),
-              onTimeout: () {
-                unawaited(_afterTimeout(state, lookup, sequence, number));
-                return null;
-              },
+      if (state.restoring ||
+          state.active &&
+              !op.target.complete &&
+              service.config.session is BindingSession) {
+        await _planPreviousExit(op, state, current);
+        if (!current()) return;
+        final invalidLogin =
+            state.needsIdentity && state.loginId?.trim().isNotEmpty != true;
+        if (state.restoring &&
+            (!state.needsIdentity || invalidLogin || loader == null)) {
+          await _resumeExits(op, current);
+          if (!current()) return;
+          if (state.needsIdentity) {
+            _error(
+              invalidLogin ? 'push_invalid_login' : 'push_identity_pending',
             );
-          } catch (_) {
-            _releaseLookup(sequence, number);
-            service._appendEvent('push_config_unavailable');
+            return;
           }
-          if (sequence != generation ||
-              service._disposed ||
-              !_sameSession(state)) {
+          if (store.pendingKeyRemoval.isNotEmpty) {
+            _error('push_key_storage_unavailable');
+          } else if (store.hasUnscopedLogout || store.hasDeferredStop) {
+            _error('push_target_unresolved');
+          } else if (!service.hasPendingLogout) {
+            service._lastError = null;
+          }
+          return;
+        }
+      }
+      if ((state.active || state.needsIdentity) && loader != null) {
+        if (_loaded?.isReadyForScopedRequests != true) {
+          // Start the business lookup and each known exit independently.
+          // Wait for the old writes before publishing a replacement login.
+          final number = ++_lookupNumber;
+          late final BindingResult result;
+          await Future.wait([
+            if (state.needsIdentity) _resumeExits(op, current),
+            _resolveBackend(state, sequence, number).then<void>((value) {
+              result = value;
+            }),
+          ]);
+          // The login may have ended after resolution but before another
+          // target's exit finished. Retain its proof up to this decision.
+          if (!current()) {
             if (sequence != generation &&
-                result != null &&
-                result.isReadyForScopedRequests) {
-              await _completeEarlierLogout(state, result, sequence);
+                result.config?.isReadyForScopedRequests == true) {
+              await _usePreviousResult(state, result, sequence, number);
             }
             return;
           }
+          if (result.replacement != null) {
+            _releaseLookup(sequence, number);
+            _publish(result);
+            return;
+          }
           // Even a partial destination can rule out the previous app.
-          _loaded = result;
+          _loaded = result.config;
         }
         op = service._capture();
       }
+      if (state.needsIdentity) {
+        _error('push_identity_pending');
+        return;
+      }
       if (state.active && current() && op.backend.isReadyForScopedRequests) {
+        // An exit may supersede this task during the installation write.
+        // Make its scoped ingest credential available before the first await.
+        _keys.stage(store.installationId, op.backend);
+        if (state.userId == null &&
+            store.hasUnscopedInstallation &&
+            _mayAdoptPublic) {
+          await store.adoptInstallation(op.target, _epoch!);
+          if (!current()) return;
+        }
         await _restoreAuthenticatedTarget(state, op.backend, sequence);
         if (!current()) return;
-        _keys.stage(store.installationId, op.backend);
       }
       final claim = _planning.then(
         (_) => _claim(
@@ -534,10 +690,9 @@ class _PushSessionSync {
       );
       _planning = claim.then<void>((_) {}, onError: (Object _) {});
       if (!await claim || !current()) return;
-      for (final target in store.pendingKeyRemoval) {
-        await _forget(target.scope, current);
-        if (!current()) return;
-      }
+      _retirePrevious = false;
+      await _removeRetiredKeys(current);
+      if (!current()) return;
       if (state.active && op.backend.isReadyForScopedRequests) {
         // Logout can run while native token acquisition is still pending.
         if (!await _markRetention(op.scope, current)) return;
@@ -557,9 +712,11 @@ class _PushSessionSync {
       try {
         if (state.active && op.target.complete) {
           try {
+            final latestToken = _pendingToken ?? refresh;
+            _pendingToken = null;
             await _register(
               op,
-              refresh,
+              latestToken,
               fetchOnly,
               heartbeat,
               current,
@@ -567,6 +724,11 @@ class _PushSessionSync {
             );
           } on PushBackendClientException catch (e) {
             if (!current()) return;
+            if (loader != null && _denied(e)) {
+              confirmed = null;
+              await _present(active: false, clear: false);
+              if (!current()) return;
+            }
             if (!canRefresh || loader == null || !_denied(e)) {
               // A confirmed login fences the old logout. Until then retain the
               // exact stop, but don't hold up a new login behind a prior HTTP call.
@@ -598,7 +760,7 @@ class _PushSessionSync {
         _error('push_migration_pending');
       } else if (store.pendingKeyRemoval.isNotEmpty) {
         _error('push_key_storage_unavailable');
-      } else if (store.hasUnscopedLogout || store.hasDeferredLogout) {
+      } else if (store.hasUnscopedLogout || store.hasDeferredStop) {
         _error('push_target_unresolved');
       } else if (store.pendingLogouts.isNotEmpty) {
         if (service._lastError == null) _error('push_deactivate_unconfirmed');
@@ -627,7 +789,13 @@ class _PushSessionSync {
           ownsSession) {
         unawaited(run());
       }
-      if (current() && !service._disposed && !state.restoring) {
+      if (current() &&
+          !service._disposed &&
+          (!state.restoring ||
+              state.needsIdentity ||
+              _retirePrevious ||
+              service._store?.pendingKeyRemoval.isNotEmpty == true ||
+              service.hasPendingLogout)) {
         _retry?.cancel();
         if (service._lastError != null || service.hasPendingLogout) {
           _retry = Timer(Duration(seconds: 5 << min(6, _retryCount++)), () {
@@ -649,19 +817,171 @@ class _PushSessionSync {
     return current();
   }
 
+  String? _identityError(PushSession state, _Operation op) {
+    if (state.userId != null && op.userId == null) return 'push_invalid_user';
+    final source = service.config.session;
+    if (source is! BindingSession || state.loginId == null) return null;
+    final previous = store.managedTarget;
+    final recipient = previous == null
+        ? null
+        : _savedRecipient(previous.scope, state);
+    return source.acceptsLogin(state, recipient)
+        ? null
+        : 'push_identity_conflict';
+  }
+
+  // Only a confirmed switch can turn an existing registration into an exit.
+  Future<void> _planPreviousExit(
+    _Operation op,
+    PushSession state,
+    bool Function() current,
+  ) async {
+    final prior = _storedLogin;
+    final changedOwner =
+        state.active &&
+        prior != null &&
+        prior.userId != state.userId &&
+        (state.loginId == null || prior.loginId != state.loginId);
+    if (_retirePrevious || state.supersedes(prior) || changedOwner) {
+      const exit = PushSession.signedOut();
+      final plan = _planning.then(
+        (_) => _claim(op, exit, exit.intent, false, false, current),
+      );
+      _planning = plan.then<void>((_) {}, onError: (Object _) {});
+      if (!await plan || !current()) return;
+      _retirePrevious = false;
+    }
+  }
+
+  // A known recipient can use a conditional login directly. While restoring,
+  // retry explicit stops without waiting for the next identity to resolve.
+  Future<void> _resumeExits(_Operation op, bool Function() current) async {
+    await _removeRetiredKeys(current);
+    if (!current()) return;
+    await Future.wait(
+      store.pendingLogouts.map((target) async {
+        final scope = target.scope;
+        // An earlier logout can coexist with an unconfirmed login. Replay
+        // its original conditional request. _deactivate never rebases it
+        // over the possibly committed login.
+        // Imported exits can precede the first managed session. Only claim
+        // targets with an explicit logout, leaving active journals untouched.
+        if (store.read(scope, 'sessionIntent') == null) {
+          if (!await service._save(scope, _logout(scope, op.at)) ||
+              !current()) {
+            return;
+          }
+        }
+        await _flush(target, op, current);
+      }),
+    );
+  }
+
+  // Disabling push ends the device binding but not the business login.
+  String? _recipientRecord(String scope, {PushSession? active}) {
+    final source = service.config.session;
+    if (source is! BindingSession) return null;
+    final login = active ?? source.disabledLogin;
+    if (login == null || login.loginId == null) return null;
+    // A URL rotation can coincide with a transition to public delivery.
+    // The verified private recipient belongs to the login across both scopes.
+    final previous = active == null
+        ? scope
+        : store.managedTarget?.scope ?? scope;
+    final user = active?.userId ?? _savedRecipient(previous, login);
+    return user == null ? null : jsonEncode([login.loginId, user]);
+  }
+
+  String? _savedRecipient(String scope, PushSession state) {
+    final saved = store.read(scope, 'privateRecipient');
+    if (saved != null) {
+      if (jsonDecode(saved) case [
+        final String login,
+        final String user,
+      ] when login == state.loginId) {
+        return user;
+      }
+    }
+    final previous = _SessionIntent.priorLogin(
+      store.read(scope, 'sessionIntent'),
+    );
+    if (state.loginId == null || previous?.loginId != state.loginId) {
+      return null;
+    }
+    return previous?.userId;
+  }
+
+  PushSession? get _storedLogin {
+    final target = store.managedTarget;
+    if (target == null) return null;
+    return _SessionIntent.priorLogin(store.read(target.scope, 'sessionIntent'));
+  }
+
+  void _publish(BindingResult result) {
+    if (!(service.config.session! as BindingSession).publish(result)) {
+      unawaited(run(reload: true));
+    }
+  }
+
+  Future<BindingResult> _lookup(PushSession state) async {
+    final source = service.config.session;
+    if (source is BindingSession) return source.lookup(state);
+    return (
+      config: (await service.config.loadBackend!(state))?.snapshot(),
+      replacement: null,
+    );
+  }
+
+  Future<BindingResult> _resolveBackend(
+    PushSession state,
+    int sequence,
+    int number,
+  ) async {
+    const unavailable = (config: null, replacement: null);
+    if (service.config.migrateAuthenticatedInstallation &&
+        (_sameLegacyOwner(state) ||
+            state.needsIdentity && store.hasUnscopedInstallation)) {
+      if (_legacyRequests.isEmpty ||
+          _legacyRequests.containsValue(sequence) ||
+          service.config.migration?.canAdopt != null) {
+        _legacyRequests[number] = sequence;
+      }
+    }
+    try {
+      final lookup = _lookup(state).then((value) {
+        if (value.config?.isReadyForScopedRequests != true ||
+            !_sameLegacyOwner(value.replacement ?? state)) {
+          _releaseLookup(sequence, number);
+        }
+        return value;
+      });
+      return await lookup.timeout(
+        const Duration(seconds: 10),
+        onTimeout: () {
+          unawaited(_afterTimeout(state, lookup, sequence, number));
+          return unavailable;
+        },
+      );
+    } catch (_) {
+      _releaseLookup(sequence, number);
+      service._appendEvent('push_config_unavailable');
+      return unavailable;
+    }
+  }
+
   // Timeouts bound one sync attempt. Accept late success only for the
   // newest request of an unchanged session, or a verified earlier exit.
   Future<void> _afterTimeout(
     PushSession state,
-    Future<PushBackendConfig?> lookup,
+    Future<BindingResult> lookup,
     int sequence,
     int number,
   ) async {
     try {
       final result = await lookup;
-      if (result == null ||
-          !result.isReadyForScopedRequests ||
-          service._disposed) {
+      if (service._disposed ||
+          result.replacement == null &&
+              result.config?.isReadyForScopedRequests != true) {
         return;
       }
       await latest;
@@ -670,10 +990,15 @@ class _PushSessionSync {
           number == _lookupNumber &&
           !stopped &&
           _sameSession(state)) {
-        _loaded = result;
-        await run();
-      } else if (sequence != generation) {
-        await _completeEarlierLogout(state, result, sequence);
+        if (result.replacement != null) {
+          _releaseLookup(sequence, number);
+          _publish(result);
+        } else {
+          _loaded = result.config;
+          await run();
+        }
+      } else if (sequence != generation && result.config != null) {
+        await _usePreviousResult(state, result, sequence, number);
       } else {
         _releaseLookup(sequence, number);
       }
@@ -683,14 +1008,33 @@ class _PushSessionSync {
     }
   }
 
+  Future<void> _usePreviousResult(
+    PushSession state,
+    BindingResult result,
+    int sequence,
+    int number,
+  ) async {
+    try {
+      await _completeEarlierLogout(
+        result.replacement ?? state,
+        result.config!,
+        sequence,
+        number,
+      );
+    } finally {
+      _releaseLookup(sequence, number);
+    }
+  }
+
   // A configuration request started before logout can supply the missing
   // ingest key only for the exact installation scope and previous user.
   Future<void> _completeEarlierLogout(
     PushSession state,
     PushBackendConfig result,
     int sequence,
+    int number,
   ) async {
-    if (service._disposed || state.userId == null) return;
+    if (service._disposed || !state.active) return;
     // While another account is loading, the user may already have signed
     // out again. Inspect the latest settled intent before using the key.
     int logout;
@@ -705,31 +1049,47 @@ class _PushSessionSync {
         logout == generation &&
         ownsSession &&
         (stopped ||
-            !account.restoring &&
+            (!account.restoring || account.needsIdentity) &&
                 (service._currentScope != scope &&
                         store.read(scope, 'sessionIntent') ==
                             const PushSession.signedOut().intent ||
                     service._currentScope == scope &&
                         store.read(scope, 'needsBinding') != null &&
                         account.userId != state.userId));
+    bool sameOwner() {
+      if (state.userId != null) {
+        return store.read(scope, PushInstallationStore.pendingUser) ==
+                state.userId ||
+            _owners(scope).contains(state.userId);
+      }
+      // A missing ID alone does not prove a public binding.
+      final raw = store.read(scope, 'identity');
+      return store.read(scope, 'bindingAcknowledged') == 'true' &&
+          raw != null &&
+          PushRegistrationIdentity.decode(raw).user == null &&
+          _owners(scope).contains(null) &&
+          !_possibleUsers(scope).any((id) => id != null);
+    }
+
     bool matches() =>
         current() &&
         store.read(scope, PushInstallationStore.pendingReason) == 'logout' &&
-        (store.read(scope, PushInstallationStore.pendingUser) == state.userId ||
-            _owners(scope).contains(state.userId));
+        sameOwner();
     bool live() => !service._disposed && logout == generation && ownsSession;
-    if (live() && _legacyLookup == sequence && store.hasUnscopedInstallation) {
+    if (live() &&
+        _legacyRequests[number] == sequence &&
+        store.hasUnscopedInstallation) {
       await _restoreAuthenticatedTarget(state, result, sequence);
-      if (live() && !account.restoring && store.hasLegacyRegistration(scope)) {
+      final continuingExit =
+          account.needsIdentity &&
+          store.read(scope, PushInstallationStore.pendingReason) == 'logout';
+      if (live() &&
+          (!account.restoring || continuingExit) &&
+          store.hasLegacyRegistration(scope)) {
+        final next = continuingExit ? const PushSession.signedOut() : account;
         final migration = _planning.then(
-          (_) => _claim(
-            service._capture(),
-            account,
-            account.intent,
-            false,
-            false,
-            live,
-          ),
+          (_) =>
+              _claim(service._capture(), next, next.intent, false, false, live),
         );
         _planning = migration.then<void>((_) {}, onError: (Object _) {});
         if (!await migration) return;
@@ -741,9 +1101,14 @@ class _PushSessionSync {
     bool canRetain() =>
         matches() ||
         live() &&
-            account.restoring &&
+            (account.restoring ||
+                account.active &&
+                    service._currentScope.isEmpty &&
+                    _sameSession(state)) &&
             _mayBeRegistered(scope) &&
-            _possibleUsers(scope).contains(state.userId);
+            (state.userId == null
+                ? sameOwner()
+                : _possibleUsers(scope).contains(state.userId));
     if (!canRetain()) return;
     _keys.stage(store.installationId, result);
     if (service.config.retainIngestKey &&
@@ -793,18 +1158,21 @@ class _PushSessionSync {
         store.installationId,
         target,
         op.backend,
-        onReadFailure: () {
+        current: current,
+        onStorageFailure: () {
           if (current()) service._appendEvent('push_key_storage_unavailable');
         },
-        original: service.config.loadBackend == null
+        original:
+            service.config.loadBackend == null && !service._usesMigrationOrigin
             ? null
-            : service._backendClient.config.snapshot(),
+            : service._originalBackend.snapshot(),
       );
       if (!current()) return;
       if (configs.isEmpty) {
         _error('push_config_pending');
         return;
       }
+      if (!await _markRetention(target.scope, current)) return;
       for (final config in configs) {
         try {
           await _deactivate(_Operation(config, null, op.order), current);
@@ -827,6 +1195,13 @@ class _PushSessionSync {
       if (current()) _error(error.code);
     } on Exception {
       if (current()) _error('push_logout_pending');
+    }
+  }
+
+  Future<void> _removeRetiredKeys(bool Function() current) async {
+    for (final target in store.pendingKeyRemoval) {
+      await _forget(target.scope, current);
+      if (!current()) return;
     }
   }
 

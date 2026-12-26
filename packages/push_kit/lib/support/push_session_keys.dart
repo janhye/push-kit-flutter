@@ -66,7 +66,8 @@ class _SessionKeys {
     PushTarget target,
     PushBackendConfig runtime, {
     PushBackendConfig? original,
-    required void Function() onReadFailure,
+    required bool Function() current,
+    required void Function() onStorageFailure,
   }) => _serial(() async {
     final id = _id(install, target.scope);
     final keys = <String>{
@@ -80,9 +81,15 @@ class _SessionKeys {
     };
     if (retain) {
       try {
-        keys.addAll(await _read(id));
+        final saved = await _read(id);
+        keys.addAll(saved);
+        // The first login can be interrupted after staging its key but
+        // before persisting it. An offline exit still needs it on restart.
+        if (current() && keys.any((key) => !saved.contains(key))) {
+          await _storage.write(key: id, value: jsonEncode(keys.toList()));
+        }
       } catch (_) {
-        onReadFailure();
+        onStorageFailure();
         if (keys.isEmpty) {
           throw const PushKitException(
             code: 'push_key_storage_unavailable',

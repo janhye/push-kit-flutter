@@ -26,7 +26,20 @@ dependencies:
 
 ## 账号推送
 
-使用 push-kit-server 的应用可以按[托管会话接入指南](packages/push_kit/docs/push_kit/managed_sessions.md)传入账号状态和推送配置。SDK 处理安装迁移、登录和退出重试、令牌刷新以及收件人校验。启用前请先升级服务端。原有接入可继续使用旧接口。
+从 0.11.0 起，使用 push-kit-server 的应用只需在启动时绑定一次。先按[托管会话接入指南](packages/push_kit/docs/push_kit/managed_sessions.md)升级服务端，并完成平台配置。
+
+```dart
+import 'package:push_kit/push_kit.dart';
+
+final push = PushKit.bind(
+  session: auth.sessionChanges,
+  resolve: api.resolvePushContext,
+  onForegroundMessage: inbox.refresh,
+  onNotificationTap: router.openNotification,
+);
+```
+
+登录模块提供 `ValueListenable<PushSession>`，业务接口按发起查询的会话返回收件人和专用接入凭证。SDK 负责注册、切号、退出重试、安装迁移、令牌刷新和收件人校验。Web 上该入口自动停用。使用托管会话时无需再执行下方手动初始化。原有接入可继续使用。
 
 ## 快速开始
 
@@ -63,6 +76,7 @@ Future<PushTokenResult> initializePush() async {
 | [`push_kit`](packages/push_kit/README.md) | 应用 API、可选的服务端同步和调试页 |
 | [`push_kit_android`](packages/push_kit_android/README.md) | Android FCM 实现 |
 | [`push_kit_ios`](packages/push_kit_ios/README.md) | iOS APNs 实现 |
+| [`push_kit_testing`](packages/push_kit_testing/README.md) | 供宿主测试使用的设备和条件写入模拟工具 |
 | [`push_kit_platform_interface`](packages/push_kit_platform_interface/README.md) | 共享数据模型及平台实现约定 |
 
 ## 本地开发

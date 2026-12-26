@@ -1,3 +1,10 @@
+## 0.11.0
+
+- Bind once with `PushKit.bind`, `PushSession.watch` and `PushContext`. Verified asynchronous identity resolution shares the managed retry queue. Web uses an inert binding.
+- Resume pending exits independently of missing identity. Fence stale replies, prevent implicit anonymous registration and preserve the 0.10 managed and earlier APIs.
+- Add scoped migration policies, read-only legacy installation snapshots, optional Android banners and [shared integration fixtures](../push_kit_testing/README.md).
+- The new entry point retains dedicated ingest keys by default. Read the [setup and upgrade guide](docs/push_kit/managed_sessions.md) before enabling it.
+
 ## 0.10.0
 
 - Pass a `ValueListenable<PushSession>` to opt in to conditional registration, durable logout and verified foreground/tap callbacks. Existing configurations keep their legacy routes.

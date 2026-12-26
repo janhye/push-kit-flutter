@@ -103,6 +103,7 @@ class PushInstallationStore {
     PushTarget target,
     Future<Map<String, String>?> legacy, {
     bool managed = false,
+    Set<String> businessExpiryReasons = const {},
   }) => _serialized(() async {
     final root = await _channel.invokeMethod<String>('getPushStorageDirectory');
     if (root == null || root.isEmpty) throw const FileSystemException();
@@ -118,7 +119,12 @@ class PushInstallationStore {
         final input = previous[_migrated] == 'true'
             ? <String, String>{}
             : previous;
-        final initial = _migrate(prefix, input);
+        final initial = _migrate(prefix, {
+          ...input,
+          if (input[_id]?.trim().isNotEmpty == true &&
+              businessExpiryReasons.contains(input[pendingReason]))
+            pendingReason: 'logout',
+        });
         if (input.isNotEmpty) {
           initial['legacyTarget'] = jsonEncode(target.toMap());
         }
@@ -193,7 +199,7 @@ class PushInstallationStore {
         targets.length != 1 ||
         targets.single.scope != target.scope ||
         _values.containsKey('legacyTarget') ||
-        _values.keys.any((key) => key.startsWith('deferredStop:')) ||
+        hasDeferredStop ||
         read(target.scope, pendingReason) != null ||
         read(target.scope, 'pendingWrite') != null ||
         read(target.scope, 'needsBinding') != null ||
@@ -528,6 +534,18 @@ class PushInstallationStore {
       _values['identity'] != null ||
       _values['snapshot'] != null ||
       _values[pendingReason] != null;
+  bool get hasDeferredStop =>
+      _values.keys.any((key) => key.startsWith('deferredStop:'));
+  bool get hasUnscopedPrivateOwner =>
+      _values['legacyUser'] != null ||
+      _values[pendingUser] != null ||
+      _values['identity'] != null &&
+          PushRegistrationIdentity.decode(_values['identity']!).user != null ||
+      _values.entries.any(
+        (entry) =>
+            entry.key.startsWith('deferredStop:') &&
+            PushStop.decode(entry.value).user != null,
+      );
   bool get hasDeferredLogout => _values.entries.any(
     (entry) =>
         entry.key.startsWith('deferredStop:') &&
@@ -544,7 +562,7 @@ class PushInstallationStore {
   bool canAttribute(String scope, String? user) {
     if (hasUnscopedInstallation ||
         _values.containsKey('legacyTarget') ||
-        _values.keys.any((key) => key.startsWith('deferredStop:'))) {
+        hasDeferredStop) {
       return false;
     }
     for (final other in _targets.where((t) => t.scope != scope)) {
@@ -663,7 +681,9 @@ class PushInstallationStore {
   Future<void> refresh(
     PushTarget target, {
     bool adoptLegacy = true,
+    String? expectedEpoch,
   }) => _locked(() async {
+    if (expectedEpoch != null && expectedEpoch != managedEpoch) return;
     if (!target.complete || !adoptLegacy) return;
     await _claimLegacy(target);
     for (final key

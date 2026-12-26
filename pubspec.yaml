@@ -9,3 +9,4 @@ workspace:
   - packages/push_kit_platform_interface
   - packages/push_kit_android
   - packages/push_kit_ios
+  - packages/push_kit_testing

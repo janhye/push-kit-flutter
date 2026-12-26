@@ -9,6 +9,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:push_kit/push_kit.dart';
 
 import 'push_backend_client.dart';
+import 'push_binding.dart' show BindingDriver, BindingSession, BindingResult;
 import 'push_installation_store.dart';
 import 'push_kit_support_config.dart';
 import 'push_registration_identity.dart';
@@ -55,7 +56,9 @@ class _Session {
   }
 }
 
-class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
+class PushKitSupportService extends ChangeNotifier
+    with WidgetsBindingObserver
+    implements BindingDriver {
   PushKitSupportService({required this.config, PushKit? pushKit})
     : _pushKit = pushKit ?? PushKit.instance,
       _backendClient = config.backendClient;
@@ -115,18 +118,41 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
   PushTokenResult? get tokenResult =>
       _tokenScope == _currentScope ? _tokenResult : null;
   PushPermissionStatus get permissionStatus => _permissionStatus;
+  @override
   PushKitException? get lastError => _lastError;
 
   /// Empty until the ID has been read back from durable storage.
+  @override
   String get installationId =>
       _store?.unavailable == true ? '' : _store?.installationId ?? '';
 
   /// Completes after start's initial registration attempt. Check lastError
   /// and installationId for failures; start() itself remains synchronous.
+  @override
   Future<void> get ready =>
       _managed?.latest ?? _initialization ?? Future<void>.value();
+  // A custom HTTP client does not establish a historical destination.
+  // Freeze the explicitly verified origin before any business session changes.
+  late final PushBackendConfig _originalBackend = _readOriginalBackend();
+
+  bool get _usesMigrationOrigin =>
+      config.session is BindingSession ||
+      config.session != null && config.migration?.originalBackend != null;
+
+  PushBackendConfig _readOriginalBackend() {
+    if (!_usesMigrationOrigin) return _backendClient.config;
+    final original = config.migration?.originalBackend?.snapshot();
+    if (original != null && original.isReadyForIngest) {
+      return original;
+    }
+    return _PushSessionSync._empty;
+  }
+
   PushBackendConfig get _destination =>
-      _managed?.destination ?? _backendClient.config;
+      _managed?.destination ??
+      (config.session is BindingSession
+          ? _PushSessionSync._empty
+          : _backendClient.config);
   String get tenantId => _destination.tenantId;
   String get appId => _destination.appId;
   String get pushBaseUrl => _destination.baseUrl;
@@ -136,6 +162,7 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
       : _readInstallationStatus(_currentScope);
 
   /// A pending logout is local until the server has confirmed it.
+  @override
   bool get hasPendingLogout => _managed == null
       ? _pendingStops.isNotEmpty ||
             _read(_currentScope, _storagePendingDeactivateReason) == 'logout'
@@ -232,8 +259,9 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
   Future<bool> _openStorage(_Operation op) async {
     final migration = _migration ??= (
       target:
-          config.loadBackend != null && _backendClient.config.target.complete
-          ? _backendClient.config.target
+          _usesMigrationOrigin ||
+              config.loadBackend != null && _originalBackend.target.complete
+          ? _originalBackend.target
           : op.target,
       legacy: PushInstallationStore.captureLegacy(),
     );
@@ -244,6 +272,8 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
         migration.target,
         migration.legacy,
         managed: _managed != null,
+        businessExpiryReasons:
+            config.migration?.businessExpiryReasons ?? const {},
       );
       _store = store;
       if (_migration == migration) _migration = null;
@@ -528,6 +558,7 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
     await _syncInstallationState(op, forceUpsert: true, reason: reason);
   }
 
+  @override
   Future<void> handleBackendConfigReady({
     String reason = 'backend_config_ready',
   }) async {
@@ -648,6 +679,10 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   final _handledTapKeys = <String>{};
+
+  @override
+  Future<void> openForegroundMessage(PushMessage message) =>
+      _receive(message, tap: PushTapEvent(message: message));
 
   Future<void> _receive(PushMessage message, {PushTapEvent? tap}) async {
     final op = _capture();

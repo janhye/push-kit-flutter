@@ -1,3 +1,7 @@
+## 0.11.0
+
+- Align the Android package with Push Kit 0.11.0. The existing managed presentation channel is unchanged.
+
 ## 0.10.0
 
 - Gate SDK notifications against the managed session, remove old push notifications and hold a launch tap until Dart subscribes.

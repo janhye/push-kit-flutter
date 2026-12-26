@@ -47,10 +47,7 @@ class PushBackendConfig {
       appId: read('app_id'),
       bearerTokenProvider: () => token,
     );
-    return config.isReadyForScopedRequests &&
-            config.target.base.startsWith('https://')
-        ? config
-        : null;
+    return config.isReadyForIngest ? config : null;
   }
 
   factory PushBackendConfig.fromEnvironment({
@@ -93,6 +90,10 @@ class PushBackendConfig {
   bool get hasScopedConfig => target.complete;
   bool get hasBearerToken => _resolveValue(bearerTokenProvider, null) != null;
   bool get isReadyForScopedRequests => hasScopedConfig && hasBearerToken;
+
+  /// Business-provided and migrated ingest credentials require HTTPS.
+  bool get isReadyForIngest =>
+      isReadyForScopedRequests && target.base.startsWith('https://');
 
   String resolveScopedUrl(String path) {
     final String? normalizedBaseUrl = _resolveValue(baseUrlProvider, _baseUrl);

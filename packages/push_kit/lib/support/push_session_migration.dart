@@ -14,8 +14,7 @@ extension _SessionMigration on _PushSessionSync {
     for (final record in batch.records) {
       if (record.installationId != id) continue;
       final config = record.config.snapshot();
-      if (!config.isReadyForScopedRequests ||
-          !config.target.base.startsWith('https://')) {
+      if (!config.isReadyForIngest) {
         throw const FormatException('Invalid legacy push destination');
       }
       final scope = config.target.scope;
@@ -48,7 +47,13 @@ extension _SessionMigration on _PushSessionSync {
         () => {'legacyExit': 'true', 'retainedKey': 'true'},
       );
       update['possibleOwners'] = jsonEncode(users.toList());
-      if (record.logoutAt != null || intent != null) {
+      // Replaying an active journal after an interrupted cleanup must
+      // never manufacture a logout for the same, still active recipient.
+      final replaced =
+          intent != null &&
+          (intent == const PushSession.signedOut().intent ||
+              _SessionIntent.priorLogin(intent)?.userId != record.userId);
+      if (record.logoutAt != null || replaced) {
         final time = record.logoutAt ?? DateTime.now();
         update[PushInstallationStore.pendingReason] = 'logout';
         update[PushInstallationStore.pendingUser] = record.userId;
@@ -67,7 +72,11 @@ extension _SessionMigration on _PushSessionSync {
       final user =
           store.read('', PushInstallationStore.pendingUser) ??
           store.read('', 'legacyUser');
-      if (updates.length == 1 &&
+      // Keep the 0.10 importer contract. With a migration policy, a journal
+      // proves its own target only. Independent preferences must wait for
+      // the verified business configuration and its adoption decision.
+      if (service.config.migration == null &&
+          updates.length == 1 &&
           (user == null || owners.values.single.contains(user))) {
         await store.adoptInstallation(
           PushTarget.parse(updates.keys.single)!,
@@ -91,6 +100,37 @@ extension _SessionMigration on _PushSessionSync {
     }
   }
 
+  bool get _mayAdoptPublic =>
+      !_migrationPending &&
+      !store.hasUnscopedPrivateOwner &&
+      const {
+        null,
+        'logout',
+      }.contains(store.read('', PushInstallationStore.pendingReason)) &&
+      service.config.migration?.canAdoptPublic?.call() == true;
+
+  // A confirmed login fences old stops only for its verified environment.
+  // Keep 0.10's adoption switch limited to simple unscoped installations.
+  Future<void> _adoptConfirmedLogin(_Operation op) async {
+    if (!store.hasUnscopedInstallation &&
+        !store.hasDeferredStop &&
+        store.read('', 'legacyTarget') == null) {
+      return;
+    }
+    if (op.userId == null) {
+      if (!_mayAdoptPublic) return;
+    } else {
+      if (!service.config.migrateAuthenticatedInstallation) return;
+      if (service.config.migration?.canAdopt == null) {
+        if (_legacyRequests.isEmpty) {
+          await store.adoptInstallation(op.target, _epoch!);
+        }
+        return;
+      }
+    }
+    await store.refresh(op.target, expectedEpoch: _epoch);
+  }
+
   bool _sameLegacyOwner(PushSession state) {
     final users = <String>{
       ?store.read('', 'legacyUser'),
@@ -100,12 +140,10 @@ extension _SessionMigration on _PushSessionSync {
   }
 
   void _releaseLookup(int sequence, int number) {
-    if (_legacyLookup != sequence ||
-        !_legacyRequests.remove(number) ||
+    if (_legacyRequests.remove(number) != sequence ||
         _legacyRequests.isNotEmpty) {
       return;
     }
-    _legacyLookup = null;
     if (!service._disposed &&
         sequence != generation &&
         ownsSession &&
@@ -120,18 +158,19 @@ extension _SessionMigration on _PushSessionSync {
     PushBackendConfig config,
     int sequence,
   ) async {
-    if (!service.config.migrateAuthenticatedInstallation ||
+    // A lookup reserved under the original environment can still close its
+    // own verified exit after switching environments.
+    final reserved = _legacyRequests.containsValue(sequence);
+    final earlier = sequence != generation && reserved;
+    if (!earlier && !service.config.migrateAuthenticatedInstallation ||
         state.userId == null ||
         !config.isReadyForScopedRequests ||
         !store.hasUnscopedInstallation ||
         !_sameLegacyOwner(state) ||
-        _legacyLookup != null && sequence != _legacyLookup) {
+        _legacyRequests.isNotEmpty && !reserved) {
       return;
     }
     await store.adoptInstallation(config.target, _epoch!);
-    if (sequence == _legacyLookup) {
-      _legacyRequests.clear();
-      _legacyLookup = null;
-    }
+    if (!store.hasUnscopedInstallation) _legacyRequests.clear();
   }
 }
