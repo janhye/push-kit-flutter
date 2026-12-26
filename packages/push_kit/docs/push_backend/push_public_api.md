@@ -6,6 +6,16 @@
 - 当前公开业务 API 的主路径为 `/v1/tenants/:tenant_id/apps/:app_id/*`。
 - `/v1/push/*` 仅保留系统探针接口：`GET /v1/push/health` 与 `GET /v1/push/metrics`。
 
+## 条件写入
+
+数据库迁移到 000018 并更新全部 Worker 和 API 后，可以在同一租户和应用路径下调用 `POST /installations/conditional/upsert`、`POST /installations/conditional/status`、`POST /installations/conditional/deactivate`。权限沿用 `push:ingest`。原接口仍供旧版应用使用。
+
+请求在原字段上增加 `expected_binding_version` 和 `operation_id`。0 只允许创建新安装。登录、切号和同账号重登在注册时携带 `binding_mode=login` 和用户 ID。显式转为匿名使用 `binding_mode=anonymous` 并移除用户 ID。普通心跳、令牌刷新不设置此字段。注销使用 `reason=logout`。
+
+- 响应的 `binding_version` 表示此次结果对应的版本。超时、404 或 503 后原样重试，保留操作 ID、时间戳和请求体。不要回退到旧写入接口。重放时还需核对 `current_binding_version`。
+- 只有 `result=applied` 且 `registered` 或 `synced` 为真才确认写入。令牌另查 `token_accepted`。退出需确认 `deactivated` 或 `already_deactivated`。令牌失效使用 `token_invalid`。单独的 HTTP 200 或 `processed=true` 不能确认退出。
+- 遇到 `version_mismatch`、`stale`、`user_mismatch` 或已过期的重放结果，先核实当前会话。只为仍然有效的意图创建新操作。详见 [Flutter 托管接入](../push_kit/managed_sessions.md)。
+
 ## 统一约定
 
 ### 1. 统一响应包裹

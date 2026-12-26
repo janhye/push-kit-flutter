@@ -1,14 +1,23 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:push_kit/push_kit.dart';
 
 import 'push_backend_client.dart';
 import 'push_installation_store.dart';
 import 'push_kit_support_config.dart';
 import 'push_registration_identity.dart';
+import 'push_recipient.dart';
+
+part 'push_session_sync.dart';
+part 'push_session_writes.dart';
+part 'push_session_keys.dart';
+part 'push_session_migration.dart';
 
 // Keep the destination and user of an operation together across awaits.
 // Credentials are only held for the lifetime of the current request.
@@ -63,6 +72,9 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
       'push.pending_deactivate_user_id';
 
   final PushKitSupportConfig config;
+  late final _PushSessionSync? _managed = config.session == null
+      ? null
+      : _PushSessionSync(this);
   final PushKit _pushKit;
   final PushBackendClient _backendClient;
   final List<String> _eventLog = <String>[];
@@ -111,13 +123,26 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Completes after start's initial registration attempt. Check lastError
   /// and installationId for failures; start() itself remains synchronous.
-  Future<void> get ready => _initialization ?? Future<void>.value();
-  String get tenantId => _backendClient.config.tenantId;
-  String get appId => _backendClient.config.appId;
-  String get pushBaseUrl => _backendClient.config.baseUrl;
-  bool get isBackendConfigReady =>
-      _backendClient.config.isReadyForScopedRequests;
-  String get installationStatus => _readInstallationStatus(_currentScope);
+  Future<void> get ready =>
+      _managed?.latest ?? _initialization ?? Future<void>.value();
+  PushBackendConfig get _destination =>
+      _managed?.destination ?? _backendClient.config;
+  String get tenantId => _destination.tenantId;
+  String get appId => _destination.appId;
+  String get pushBaseUrl => _destination.baseUrl;
+  bool get isBackendConfigReady => _destination.isReadyForScopedRequests;
+  String get installationStatus => _managed?.stopped == true
+      ? _installationStatusDeactivated
+      : _readInstallationStatus(_currentScope);
+
+  /// A pending logout is local until the server has confirmed it.
+  bool get hasPendingLogout => _managed == null
+      ? _pendingStops.isNotEmpty ||
+            _read(_currentScope, _storagePendingDeactivateReason) == 'logout'
+      : _managed._migrationPending ||
+            _store?.pendingLogouts.isNotEmpty == true ||
+            _store?.hasUnscopedLogout == true ||
+            _store?.hasDeferredLogout == true;
   DateTime? get lastSyncedAt =>
       DateTime.tryParse(_read(_currentScope, _storageLastSyncAt) ?? '');
   String? get lastSyncAction => _read(_currentScope, _storageLastSyncAction);
@@ -133,11 +158,7 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
   int? _loginOrder;
 
   _Operation _capture() {
-    final op = _Operation(
-      _backendClient.config.snapshot(),
-      _currentUserId,
-      ++_order,
-    );
+    final op = _Operation(_destination.snapshot(), _currentUserId, ++_order);
     final previous = _lastTarget;
     if (previous != null && _store != null && _loginOrder != null) {
       final session = _session(previous.scope);
@@ -166,7 +187,7 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
     _loginOrder = null;
   }
 
-  String get _currentScope => _backendClient.config.target.scope;
+  String get _currentScope => _destination.target.scope;
 
   _Session _session(String scope) =>
       (_sessions[_store!] ??= {})[scope] ??= _Session();
@@ -182,11 +203,16 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
 
   String? _read(String scope, String key) => _store?.read(scope, key);
 
+  void _accountChanged() {
+    unawaited(_managed!.run(change: true));
+  }
+
   void start() {
     if (_disposed) return;
     if (!_started) {
       _started = true;
       _listeners.add(this);
+      config.session?.addListener(_accountChanged);
       WidgetsBinding.instance.addObserver(this);
       _attachStreams();
     } else if (_nativeReady &&
@@ -205,7 +231,10 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<bool> _openStorage(_Operation op) async {
     final migration = _migration ??= (
-      target: op.target,
+      target:
+          config.loadBackend != null && _backendClient.config.target.complete
+          ? _backendClient.config.target
+          : op.target,
       legacy: PushInstallationStore.captureLegacy(),
     );
     try {
@@ -214,6 +243,7 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
         prefix.isEmpty ? 'push-installation' : prefix,
         migration.target,
         migration.legacy,
+        managed: _managed != null,
       );
       _store = store;
       if (_migration == migration) _migration = null;
@@ -256,6 +286,7 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
         scope,
         values,
         expected: expected ?? _store!.revision(scope),
+        expectedEpoch: _managed?._epoch,
       );
     } catch (_) {
       _storageError();
@@ -368,6 +399,7 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> initialize() {
     if (_disposed) return Future.value();
+    if (_managed case final sync?) return sync.run();
     return _initialization ??= _initialize(
       _capture(),
     ).whenComplete(() => _initialization = null);
@@ -467,6 +499,7 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
     required bool syncAfterFetch,
     required bool silent,
   }) async {
+    if (_managed case final sync?) return sync.run(fetchOnly: !syncAfterFetch);
     if (!await _prepare(op) || !_current(op)) return;
     if (!await _refreshTokenSnapshot(op, silent: silent)) return;
     _appendEvent(
@@ -483,6 +516,7 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> syncRegistration({String reason = 'manual_sync'}) async {
     if (!_started) return;
+    if (_managed case final sync?) return sync.run();
     final op = _capture();
     final wasReady = _nativeReady;
     if (!await _prepare(op) || !_current(op)) return;
@@ -498,6 +532,7 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
     String reason = 'backend_config_ready',
   }) async {
     if (!_started) return;
+    if (_managed case final sync?) return sync.run(reload: true);
     await _syncAccount(_capture(), reason);
   }
 
@@ -506,6 +541,7 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
   }) async {
     if (!_started) return;
     final op = _capture();
+    if (_managed case final sync?) return sync.run(change: true);
     if (config.currentUserIdProvider != null && op.userId == null) {
       _pendingLogin = null;
       return;
@@ -565,6 +601,7 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> deactivateCurrentInstallation({String reason = 'logout'}) {
     if (_disposed) return Future.value();
     final op = _capture();
+    if (_managed case final sync?) return sync.stop(reason);
     final previous = _lastTarget;
     final target = previous != null && op.target.matches(previous)
         ? previous
@@ -594,20 +631,11 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _attachStreams() {
-    _messageSubscription = _pushKit.onMessage.listen((PushMessage message) {
-      final op = _capture();
-      _appendEvent(
-        'message -> id=${message.id ?? _extractMessageId(message) ?? 'n/a'} title=${message.notification?.title ?? ''}',
-      );
-      unawaited(_handleForegroundMessage(message));
-      unawaited(_reportEvent(op, message));
+    _messageSubscription = _pushKit.onMessage.listen((message) {
+      unawaited(_receive(message));
     });
-    _tapSubscription = _pushKit.onNotificationTap.listen((PushTapEvent event) {
-      final op = _capture();
-      _appendEvent(
-        'tap -> id=${event.message.id ?? _extractMessageId(event.message) ?? 'n/a'} action=${event.actionIdentifier ?? 'default'}',
-      );
-      unawaited(_reportEvent(op, event.message, tap: event));
+    _tapSubscription = _pushKit.onNotificationTap.listen((tap) {
+      unawaited(_receive(tap.message, tap: tap));
     });
     _tokenRefreshSubscription = _pushKit.onTokenRefresh.listen((token) {
       unawaited(_onRefresh(token));
@@ -617,6 +645,39 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
       _appendEvent('stream_error -> ${error.code}: ${error.message}');
       notifyListeners();
     });
+  }
+
+  final _handledTapKeys = <String>{};
+
+  Future<void> _receive(PushMessage message, {PushTapEvent? tap}) async {
+    final op = _capture();
+    final managed = _managed;
+    if (tap != null && managed?.deferTap(tap) == true) return;
+    final generation = managed?.generation;
+    if (managed != null && !await managed.accepts(op, message, tap)) return;
+    if (!_current(op) || generation != managed?.generation) return;
+    _appendEvent(
+      "${tap == null ? 'message' : 'tap'} -> id=${_extractMessageId(message) ?? 'unknown'}",
+    );
+    if (!_current(op) || generation != managed?.generation) return;
+    unawaited(_reportEvent(op, message, tap: tap, generation: generation));
+    if (tap == null) {
+      await _handleForegroundMessage(message);
+    } else if (config.onNotificationTap case final handler?) {
+      final id = _extractMessageId(message);
+      if (id != null &&
+          !_handledTapKeys.add(jsonEncode([op.scope, op.userId, id]))) {
+        return;
+      }
+      if (_handledTapKeys.length > 100) {
+        _handledTapKeys.remove(_handledTapKeys.first);
+      }
+      try {
+        await handler(tap);
+      } catch (_) {
+        _appendEvent('tap_handler_error');
+      }
+    }
   }
 
   Future<void> _handleForegroundMessage(PushMessage message) async {
@@ -630,7 +691,9 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
     final String messageKey =
         _extractMessageId(message) ??
         '${message.sentTime?.millisecondsSinceEpoch ?? 0}:${message.notification?.title ?? ''}:${message.notification?.body ?? ''}';
-    if (!_handledForegroundMessageKeys.add(messageKey)) {
+    if (!_handledForegroundMessageKeys.add(
+      jsonEncode([_currentScope, _currentUserId, messageKey]),
+    )) {
       return;
     }
     if (_handledForegroundMessageKeys.length > 100) {
@@ -639,7 +702,7 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
     try {
       await handler(message);
     } catch (error) {
-      _appendEvent('foreground_handler_error -> $error');
+      _appendEvent('foreground_handler_error');
     }
   }
 
@@ -647,12 +710,16 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
     _Operation op,
     PushMessage message, {
     PushTapEvent? tap,
+    int? generation,
   }) async {
     if (!op.target.complete) return;
     final raw = tap != null && tap.rawPayload.isNotEmpty
         ? tap.rawPayload
         : message.rawPayload;
-    final id = _extractMessageId(message);
+    final id =
+        _normalizeNullable(message.data['message_id']) ??
+        _normalizeNullable(raw['message_id']) ??
+        _extractMessageId(message);
     final provider = _extractProvider(message.provider, raw);
     if (id == null || provider == null) return;
     final ambiguous = _listeners.any(
@@ -674,6 +741,7 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
             provider,
             id,
             tap: tap != null,
+            addressed: _managed != null && op.userId != null,
           )) {
         keys.remove(dedupeKey);
         _appendEvent('${kind}_skipped -> ambiguous notification origin');
@@ -684,7 +752,10 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
       _storageError();
       return;
     }
-    if (!op.backend.isReadyForScopedRequests || !_current(op)) {
+    if (!op.backend.isReadyForScopedRequests ||
+        !_current(op) ||
+        generation != _managed?.generation ||
+        _managed?.ownsSession == false) {
       keys.remove(dedupeKey);
       return;
     }
@@ -720,6 +791,10 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
     bool forceUpsert = false,
     required String reason,
   }) async {
+    if (_managed case final sync?) {
+      if (_started && _current(op)) await sync.run(heartbeat: !forceUpsert);
+      return;
+    }
     if (!_started || !await _prepare(op) || !_current(op)) return;
     await _withState(op, (session) async {
       if (!op.backend.isReadyForScopedRequests) {
@@ -989,8 +1064,13 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
         _normalizeNullable(payload['push_kit_provider']);
   }
 
-  String? get _currentUserId =>
-      _normalizeNullable(config.currentUserIdProvider?.call());
+  String? get _currentUserId {
+    if (config.session case final session?) {
+      final id = session.value.userId;
+      return id == '' ? null : id;
+    }
+    return _normalizeNullable(config.currentUserIdProvider?.call());
+  }
 
   bool _matchesPlatform(PushPlatformInfo info, PushTokenResult token) {
     if (info.platform == PushPlatform.ios || token.provider == 'apns') {
@@ -1048,9 +1128,10 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
       _tokenResult = null;
       _awaitingMatchingToken = false;
     }
-    if (_read(scope, 'invalidToken') != null) {
+    final invalid = _read(scope, 'invalidToken');
+    if (invalid != null) {
       _tokenResult = null;
-      return;
+      if (_managed == null || invalid.isEmpty) return;
     }
     final raw = _read(scope, 'snapshot');
     if (raw == null || _awaitingMatchingToken) return;
@@ -1058,7 +1139,7 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
       final cached = PushTokenResult.fromMap(
         jsonDecode(raw) as Map<String, dynamic>,
       );
-      if (!_hasUsableToken(cached)) return;
+      if (!_hasUsableToken(cached) || cached.token == invalid) return;
       if (!_matchesPlatform(_platformInfo!, cached)) {
         _tokenResult = null;
         _awaitingMatchingToken = true;
@@ -1073,6 +1154,7 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _onRefresh(PushTokenResult token) async {
+    if (_managed case final sync?) return sync.run(refresh: token);
     final op = _capture();
     final revision = ++_tokenRevision;
     if (!await _prepare(op) || !_current(op)) return;
@@ -1294,6 +1376,7 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _handleAppResumed() async {
+    if (_managed case final sync?) return sync.run();
     final op = _capture();
     if (!await _prepare(op) || !_current(op)) return;
     final previous = _permissionStatus;
@@ -1319,6 +1402,8 @@ class PushKitSupportService extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _managed?.dispose();
+    config.session?.removeListener(_accountChanged);
     _listeners.remove(this);
     _pendingLogin = null;
     if (_store != null && _lastTarget != null) {

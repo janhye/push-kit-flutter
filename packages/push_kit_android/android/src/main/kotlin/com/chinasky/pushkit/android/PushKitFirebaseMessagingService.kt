@@ -45,9 +45,6 @@ class PushKitFirebaseMessagingService : FirebaseMessagingService() {
             networkDegraded = false,
             activeProvider = PushKitAndroidBridge.PROVIDER_FCM,
         )
-        PushKitAndroidBridge.emitMessage(payload)
-        if (!isForeground) {
-            PushNotificationHelper.maybeShowNotification(this, payload)
-        }
+        PushPresentation.deliver(this, payload, isForeground)
     }
 }

@@ -101,8 +101,9 @@ class PushInstallationStore {
   static Future<PushInstallationStore> open(
     String prefix,
     PushTarget target,
-    Future<Map<String, String>?> legacy,
-  ) => _serialized(() async {
+    Future<Map<String, String>?> legacy, {
+    bool managed = false,
+  }) => _serialized(() async {
     final root = await _channel.invokeMethod<String>('getPushStorageDirectory');
     if (root == null || root.isEmpty) throw const FileSystemException();
     final directory = Directory('$root/push-kit-v1');
@@ -141,7 +142,7 @@ class PushInstallationStore {
       await store._normalizeScopes();
       await store._claimLegacy(target);
       if (previous != null) {
-        await store._restoreLegacyLogout();
+        await store._restoreRollback(managed: managed);
         await store._mirror();
         for (final key in _legacyKeys) {
           if (key == _id || key == status || SpUtil.containsKey(key) != true) {
@@ -194,6 +195,8 @@ class PushInstallationStore {
         _values.containsKey('legacyTarget') ||
         _values.keys.any((key) => key.startsWith('deferredStop:')) ||
         read(target.scope, pendingReason) != null ||
+        read(target.scope, 'pendingWrite') != null ||
+        read(target.scope, 'needsBinding') != null ||
         read(target.scope, 'invalidToken') != null ||
         read(target.scope, 'needsApnsToken') != null) {
       return false;
@@ -205,27 +208,62 @@ class PushInstallationStore {
         SpUtil.getString(status) == (read(target.scope, status) ?? _active);
   });
 
-  Future<void> _restoreLegacyLogout() async {
+  Future<void> _restoreRollback({required bool managed}) async {
     // Read the live platform values under the same lock as the mirror.
     // A second engine may have taken its startup snapshot before a login.
     final targets = _targets;
     if (targets.length != 1) return;
     final raw = await SharedPreferencesStorePlatform.instance.getAll();
     if (raw['flutter.$_migrated'] != 'true' ||
-        raw['flutter.$_id'] != installationId ||
-        raw['flutter.$status'] != _deactivated) {
+        raw['flutter.$_id'] != installationId) {
       return;
     }
     final reason = raw['flutter.$pendingReason'];
     final action = raw['flutter.push.last_sync_action'];
-    if (reason != 'logout' &&
-        !(action is String &&
-            action.contains('deactivate') &&
-            action.contains('logout'))) {
+    final scope = targets.single.scope;
+    final exiting =
+        raw['flutter.$status'] == _deactivated &&
+        (reason == 'logout' ||
+            action == 'deactivate:logout' ||
+            action == 'deactivate_retry:logout');
+    final legacyUser = raw['flutter.push.last_synced_user_id'] as String?;
+    // Only ID and status are mirrored. Any other 0.8 field written since
+    // migration may be the only trace of a login with a lost response.
+    final oldActivity = _legacyKeys.any(
+      (key) => key != _id && key != status && raw.containsKey('flutter.$key'),
+    );
+    final resumed =
+        raw['flutter.$status'] == _active &&
+        read(scope, status) == _deactivated &&
+        read(scope, pendingReason) == null;
+    if (managed && (oldActivity || resumed)) {
+      await _commit(scope, {
+        status: exiting ? _deactivated : _active,
+        'owner': null,
+        'identity': null,
+        'sessionIntent': null,
+        'sessionAt': DateTime.now().toUtc().toIso8601String(),
+        'bindingVersion': null,
+        'bindingAcknowledged': null,
+        'legacyExit': 'true',
+        'legacyUser': legacyUser,
+        'recipientHistory': '*',
+        'snapshot': null,
+        'pendingWrite': null,
+        'stopWrite': null,
+        'stopTried': null,
+        'deactivatedAt': null,
+        pendingReason: reason == 'logout' ? 'logout' : null,
+        pendingUser: reason == 'logout'
+            ? raw['flutter.$pendingUser'] as String?
+            : null,
+      });
       return;
     }
-    final scope = targets.single.scope;
-    if (read(scope, status) == _deactivated) return;
+    if (!exiting ||
+        (read(scope, status) == _deactivated && reason != 'logout')) {
+      return;
+    }
     await _commit(scope, {
       status: _deactivated,
       'owner': null,
@@ -259,6 +297,9 @@ class PushInstallationStore {
       for (final key in _legacyState)
         if (previous[key] != null) key: previous[key]!,
     };
+    if (previous['push.last_synced_user_id'] case final String user) {
+      values['legacyUser'] = user;
+    }
     if (previous[pendingReason] == 'token_invalid') {
       values[status] = _active;
       values['invalidToken'] = previous['push.cached_token'] ?? '';
@@ -352,6 +393,29 @@ class PushInstallationStore {
     await _write(changes);
   }
 
+  // A managed login or logout confirmed at this destination fences all
+  // pre-upgrade exits. A local intent or version conflict alone does not.
+  Map<String, String?> _adoptOldLogout(String scope, String? user, String? at) {
+    if (read(scope, 'bindingAcknowledged') != null) return {};
+    final owners = <String?>{
+      user,
+      ...(jsonDecode(read(scope, 'possibleOwners') ?? '[]') as List)
+          .cast<String?>(),
+    };
+    return {
+      'legacyExit': 'true',
+      'possibleOwners': jsonEncode(owners.toList()),
+      if (read(scope, pendingReason) != 'logout') ...{
+        status: _deactivated,
+        pendingReason: 'logout',
+        pendingUser: user,
+        'deactivatedAt': at,
+        'stopWrite': null,
+        'stopTried': null,
+      },
+    };
+  }
+
   Future<void> _claimLegacy(PushTarget target) async {
     if (!target.complete) return;
     if (_values['legacyTarget'] case final String raw) {
@@ -362,8 +426,11 @@ class PushInstallationStore {
       if (old.tenant != target.tenant || old.app != target.app) return;
     }
     final changes = <String, String?>{};
+    final scope = target.scope;
+    final managed = read(scope, 'sessionIntent') != null;
     for (final key in [
       ..._legacyState,
+      'legacyUser',
       'identity',
       'snapshot',
       'needsApnsToken',
@@ -371,13 +438,30 @@ class PushInstallationStore {
       'invalidToken',
     ]) {
       if (_values[key] case final String value) {
-        changes[_key(target.scope, key)] = key == 'identity'
-            ? PushRegistrationIdentity.decode(value).encode()
-            : value;
+        if (!managed) {
+          changes[_key(scope, key)] = key == 'identity'
+              ? PushRegistrationIdentity.decode(value).encode()
+              : value;
+        }
         changes[key] = null;
       }
     }
     if (_values.containsKey('legacyTarget')) changes['legacyTarget'] = null;
+    if (managed && changes.isNotEmpty) {
+      changes[_key(scope, 'recipientHistory')] = '*';
+      if (hasUnscopedLogout ||
+          hasUnscopedInstallation && _values[status] != _deactivated) {
+        final exit = _adoptOldLogout(
+          scope,
+          _values[pendingUser] ?? _values['legacyUser'],
+          _values['deactivatedAt'],
+        );
+        for (final field in exit.entries) {
+          changes[_key(scope, field.key)] = field.value;
+        }
+      }
+      changes[_key(scope, 'revision')] = '${revision(scope) + 1}';
+    }
     if (changes[_key(target.scope, 'identity')] case final String raw) {
       final identity = PushRegistrationIdentity.decode(raw);
       if (identity.provider == 'apns' &&
@@ -403,6 +487,128 @@ class PushInstallationStore {
     }
   });
 
+  String? get managedEpoch => _values['managedEpoch'];
+  PushTarget? get managedTarget {
+    final scope = _values['managedTarget'];
+    if (scope != null) return PushTarget.parse(scope);
+    // Before opt-in, only an unambiguous 0.9 destination may be adopted.
+    final targets = _targets;
+    return targets.length == 1 ? targets.single : null;
+  }
+
+  // 0.9 wrote owner before login and cleared it on logout. A subsequent
+  // login can therefore be live even while the old status is deactivated.
+  bool hasLegacyRegistration(String scope) {
+    if (read(scope, 'sessionIntent') != null) return false;
+    if (read(scope, 'legacyExit') != null ||
+        read(scope, pendingReason) == 'logout' ||
+        read(scope, 'owner') != null) {
+      return true;
+    }
+    // 0.9 accepted installation-not-found as a completed logout. A
+    // token without an acknowledged identity can still be registering.
+    if (read(scope, status) == _deactivated) {
+      return read(scope, 'identity') == null &&
+          (read(scope, 'snapshot') != null || read(scope, 'tokenAt') != null);
+    }
+    return read(scope, status) == _active ||
+        read(scope, 'identity') != null ||
+        read(scope, 'snapshot') != null ||
+        read(scope, 'tokenAt') != null ||
+        read(scope, 'needsApnsToken') != null ||
+        read(scope, 'legacyUser') != null;
+  }
+
+  Iterable<PushTarget> get legacyActiveTargets =>
+      _targets.where((t) => hasLegacyRegistration(t.scope));
+
+  bool get hasUnscopedInstallation =>
+      _values['needsApnsToken'] != null ||
+      _values['legacyUser'] != null ||
+      _values['identity'] != null ||
+      _values['snapshot'] != null ||
+      _values[pendingReason] != null;
+  bool get hasDeferredLogout => _values.entries.any(
+    (entry) =>
+        entry.key.startsWith('deferredStop:') &&
+        !PushStop.decode(entry.value).invalid,
+  );
+  bool get hasUnscopedLogout => _values[pendingReason] == 'logout';
+  List<PushTarget> get pendingKeyRemoval =>
+      _targets.where((t) => read(t.scope, 'eraseKey') != null).toList();
+  List<PushTarget> get pendingLogouts =>
+      _targets.where((t) => read(t.scope, pendingReason) == 'logout').toList();
+
+  // A recipient ID is scoped to an application. The provider envelope has
+  // no trusted tenant field. Refuse ambiguous messages even after logout.
+  bool canAttribute(String scope, String? user) {
+    if (hasUnscopedInstallation ||
+        _values.containsKey('legacyTarget') ||
+        _values.keys.any((key) => key.startsWith('deferredStop:'))) {
+      return false;
+    }
+    for (final other in _targets.where((t) => t.scope != scope)) {
+      final raw = read(other.scope, 'recipientHistory');
+      if (user == null ||
+          raw == null ||
+          raw == '*' ||
+          (jsonDecode(raw) as List).contains(user)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  String rememberRecipients(String scope, Iterable<String?> owners) {
+    final raw = read(scope, 'recipientHistory');
+    // A pre-managed target has no complete history, even if its last
+    // known owner is signed out. It can still have queued messages.
+    if (raw == '*' ||
+        raw == null && _targets.any((target) => target.scope == scope)) {
+      return '*';
+    }
+    final ids = <String?>{
+      if (raw != null) ...(jsonDecode(raw) as List).cast<String?>(),
+      ...owners,
+    };
+    return ids.length > 64 ? '*' : jsonEncode(ids.toList());
+  }
+
+  /// A new service takes ownership before requesting asynchronous app
+  /// configuration, including a signed-out startup with no destination.
+  Future<void> enterSession(String epoch) =>
+      _locked(() => _write({'managedEpoch': epoch}));
+
+  /// Serialize the local intent only. Never hold a file lock during HTTP,
+  /// native token acquisition, Keychain access or a user callback.
+  Future<String?> planSession({
+    required String? expectedEpoch,
+    required String nextEpoch,
+    required PushTarget target,
+    required Map<String, Map<String, String?>> Function() plan,
+  }) => _locked(() async {
+    if (expectedEpoch != managedEpoch) return null;
+    final updates = plan();
+    if (updates.isEmpty) return managedEpoch;
+    await _write({
+      'managedEpoch': nextEpoch,
+      if (target.complete) 'managedTarget': target.scope,
+      for (final entry in updates.entries) ...{
+        for (final field in entry.value.entries)
+          _key(entry.key, field.key): field.value,
+        _key(entry.key, 'revision'): '${revision(entry.key) + 1}',
+      },
+    });
+    // The private file is authoritative. A failed compatibility mirror
+    // must never revoke an epoch that was already committed.
+    try {
+      await _mirror();
+    } on Exception {
+      // A subsequent confirmed write or prepareRollback rebuilds it.
+    }
+    return nextEpoch;
+  });
+
   int revision(String scope) => int.parse(read(scope, 'revision') ?? '0');
 
   Future<void> _commit(String scope, Map<String, String?> changes) async {
@@ -424,8 +630,12 @@ class PushInstallationStore {
     String scope,
     Map<String, String?> changes, {
     required int expected,
+    String? expectedEpoch,
   }) => _locked(() async {
-    if (revision(scope) != expected) return false;
+    if (expectedEpoch != null && managedEpoch != expectedEpoch ||
+        revision(scope) != expected) {
+      return false;
+    }
     await _commit(scope, changes);
     if (changes.containsKey(status) || changes.containsKey('snapshot')) {
       await _mirror();
@@ -433,15 +643,46 @@ class PushInstallationStore {
     return true;
   });
 
-  Future<void> refresh(PushTarget target) => _locked(() async {
-    if (!target.complete) return;
+  // Import only an unscoped 0.8 installation. Never resolve independent
+  // deferred stops or incomplete 0.9 targets using a dynamic endpoint.
+  Future<void> adoptInstallation(PushTarget target, String epoch) =>
+      _locked(() async {
+        if (managedEpoch != epoch) return;
+        if (_values['legacyTarget'] case final String raw) {
+          final previous = PushTarget.fromMap(jsonDecode(raw) as Map);
+          if (!previous.complete &&
+              (previous.base.isNotEmpty ||
+                  previous.tenant.isNotEmpty ||
+                  previous.app.isNotEmpty)) {
+            return;
+          }
+        }
+        await _claimLegacy(target);
+      });
+
+  Future<void> refresh(
+    PushTarget target, {
+    bool adoptLegacy = true,
+  }) => _locked(() async {
+    if (!target.complete || !adoptLegacy) return;
     await _claimLegacy(target);
     for (final key
         in _values.keys.where((k) => k.startsWith('deferredStop:')).toList()) {
       final stop = PushStop.decode(_values[key]!);
       if (!stop.target.matches(target)) continue;
-      await _applyStop(target, stop);
-      await _write({key: null});
+      final scope = target.scope;
+      if (!stop.invalid && managedEpoch != null) {
+        final exit = _adoptOldLogout(scope, stop.user, stop.at);
+        await _write({
+          key: null,
+          _key(scope, 'recipientHistory'): '*',
+          _key(scope, 'revision'): '${revision(scope) + 1}',
+          for (final field in exit.entries) _key(scope, field.key): field.value,
+        });
+      } else {
+        await _applyStop(target, stop);
+        await _write({key: null});
+      }
       await _mirror();
     }
   });
@@ -530,6 +771,7 @@ class PushInstallationStore {
     String provider,
     String id, {
     required bool tap,
+    bool addressed = false,
   }) => _locked(() async {
     final scope = target.scope;
     await _claimLegacy(target);
@@ -544,6 +786,7 @@ class PushInstallationStore {
     final origins = Map<String, String>.from(
       jsonDecode(_values['messageOrigins'] ?? '{}') as Map,
     );
+    if (addressed && !canAttribute(scope, user)) return false;
     if (origins.containsKey(key)) return origins[key] == origin;
     // APNs/FCM payloads do not carry a trusted tenant or app identifier.
     // Even a delivery can arrive after a switch while both targets are live.
@@ -559,6 +802,7 @@ class PushInstallationStore {
       return false;
     }
     if (tap &&
+        !addressed &&
         (_values['multipleOrigins'] == 'true' ||
             _targets.any((t) => t.scope != scope) ||
             (_values['firstOrigin'] ?? origin) != origin)) {

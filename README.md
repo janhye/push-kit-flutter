@@ -24,6 +24,10 @@ dependencies:
       path: packages/push_kit
 ```
 
+## 账号推送
+
+使用 push-kit-server 的应用可以按[托管会话接入指南](packages/push_kit/docs/push_kit/managed_sessions.md)传入账号状态和推送配置。SDK 处理安装迁移、登录和退出重试、令牌刷新以及收件人校验。启用前请先升级服务端。原有接入可继续使用旧接口。
+
 ## 快速开始
 
 ```dart

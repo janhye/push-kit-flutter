@@ -1,5 +1,7 @@
 # Push Service App 与后端调用流程说明
 
+Flutter 0.10.0 的 [PushSession 托管模式](../push_kit/managed_sessions.md)使用[条件写入](push_public_api.md#条件写入)。下文的三个安装接口路径供旧客户端使用。请分别验证存量安装升级、同账号重登、离线退出和切号后的旧消息拦截。
+
 本文档基于 [push_public_api.md](./push_public_api.md) 整理 App、业务后端、Push Service 与 Provider 之间的主要调用链路，帮助客户端、服务端接入方快速对齐接口使用时机与状态流转。
 
 文中默认使用：

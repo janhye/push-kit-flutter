@@ -1,3 +1,10 @@
+## 0.10.0
+
+- Pass a `ValueListenable<PushSession>` to opt in to conditional registration, durable logout and verified foreground/tap callbacks. Existing configurations keep their legacy routes.
+- Preserve installed IDs, scoped token timestamps and pending operations across restarts. Support asynchronous backend configuration and optional secure storage for a dedicated app ingest key.
+- Import verified legacy app journals with `loadLegacyBindings` and handle pre-0.9 authenticated upgrades with `migrateAuthenticatedInstallation`. Unverifiable entries stay local.
+- Enable this mode after deploying the conditional API and migration 000018. See [the migration guide](docs/push_kit/managed_sessions.md).
+
 ## 0.9.0
 
 - Preserve logout across service instances and retry after storage recovery. Resume an explicit login when a matching token arrives.

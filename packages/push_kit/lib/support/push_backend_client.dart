@@ -33,6 +33,26 @@ class PushBackendConfig {
        _tenantId = '',
        _appId = '';
 
+  /// Parse a business API's push-only configuration. Never pass a login
+  /// response here. The legacy bearer_token must be an ingest key as well.
+  static PushBackendConfig? fromIngest(Object? data) {
+    if (data is! Map) return null;
+    String read(String key) =>
+        data[key] is String ? (data[key] as String).trim() : '';
+    final ingest = read('ingest_token');
+    final token = ingest.isEmpty ? read('bearer_token') : ingest;
+    final config = PushBackendConfig(
+      baseUrl: read('base_url'),
+      tenantId: read('tenant_id'),
+      appId: read('app_id'),
+      bearerTokenProvider: () => token,
+    );
+    return config.isReadyForScopedRequests &&
+            config.target.base.startsWith('https://')
+        ? config
+        : null;
+  }
+
   factory PushBackendConfig.fromEnvironment({
     required String fallbackTenantId,
     required String fallbackAppId,
@@ -171,6 +191,12 @@ class PushBackendClient {
   static const String upsertInstallationPath = '/installations/upsert';
   static const String syncInstallationStatusPath = '/installations/status';
   static const String deactivateInstallationPath = '/installations/deactivate';
+  static const String conditionalUpsertPath =
+      '/installations/conditional/upsert';
+  static const String conditionalStatusPath =
+      '/installations/conditional/status';
+  static const String conditionalDeactivatePath =
+      '/installations/conditional/deactivate';
   static const String deliveredEventPath = '/events/delivered';
   static const String openEventPath = '/events/open';
 

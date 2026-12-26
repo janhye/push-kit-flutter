@@ -1,3 +1,8 @@
+## 0.10.0
+
+- Check the recipient before foreground presentation and remove delivered remote notifications on logout.
+- Keep the APNs registration timestamp across cached reads and handle launch notifications with the current Flutter delegate signature.
+
 ## 0.9.0
 
 - Resolve the APNs environment, expose signed app version metadata and provide an app-private directory excluded from backup.

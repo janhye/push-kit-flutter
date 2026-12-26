@@ -16,7 +16,7 @@ internal object PushKitAndroidBridge {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     val messageEvents = PushEventStreamHandler(mainHandler)
-    val notificationTapEvents = PushEventStreamHandler(mainHandler)
+    val notificationTapEvents = PushEventStreamHandler(mainHandler, bufferTap = true)
     val tokenRefreshEvents = PushEventStreamHandler(mainHandler)
     val errorEvents = PushEventStreamHandler(mainHandler)
 
@@ -146,11 +146,15 @@ internal object PushKitAndroidBridge {
 
 internal class PushEventStreamHandler(
     private val handler: Handler,
+    private val bufferTap: Boolean = false,
 ) : EventChannel.StreamHandler {
+    private var coldTap: Any? = null
     @Volatile private var sink: EventChannel.EventSink? = null
 
     override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
         sink = events
+        coldTap?.let { events.success(it) }
+        coldTap = null
     }
 
     override fun onCancel(arguments: Any?) {
@@ -158,7 +162,10 @@ internal class PushEventStreamHandler(
     }
 
     fun emit(payload: Any?) {
-        handler.post { sink?.success(payload.toFlutterCodecValue()) }
+        handler.post {
+            val event = payload.toFlutterCodecValue()
+            if (bufferTap && sink == null) coldTap = event else sink?.success(event)
+        }
     }
 }
 

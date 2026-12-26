@@ -76,6 +76,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("com.google.firebase:firebase-messaging:24.1.1")
     implementation("com.google.android.gms:play-services-base:18.6.0")
+    testImplementation("org.json:json:20180813")
     testImplementation("org.jetbrains.kotlin:kotlin-test")
     testImplementation("org.mockito:mockito-core:5.0.0")
 }

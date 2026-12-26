@@ -20,6 +20,11 @@ public class PushKitIosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UN
   private var supportStatus = "notInitialized"
   private var isInitialized = false
   private var apnsToken: String?
+  private var tokenUpdatedAt: Int?
+  private static let managedKey = "com.chinasky.pushkit.managed"
+  private var managed = UserDefaults.standard.bool(forKey: PushKitIosPlugin.managedKey)
+  private var active = false
+  private var recipient: String?
   private var lastRegistrationError: [String: Any]?
   private var launchTapPayload: [String: Any]?
 
@@ -57,6 +62,26 @@ public class PushKitIosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UN
       requestPermission(result: result)
     case "getToken":
       result(buildTokenResult())
+    case "updatePushPresentation":
+      guard let options = call.arguments as? [String: Any] else {
+        result(FlutterError(code: "invalid_presentation", message: nil, details: nil))
+        return
+      }
+      managed = true
+      UserDefaults.standard.set(true, forKey: Self.managedKey)
+      active = options["active"] as? Bool == true
+      recipient = options["user"] as? String
+      if options["clear"] as? Bool == true {
+        let center = UNUserNotificationCenter.current()
+        let cutoff = Date()
+        center.getDeliveredNotifications { notifications in
+          let ids = notifications.filter {
+            $0.date <= cutoff && $0.request.trigger is UNPushNotificationTrigger
+          }.map { $0.request.identifier }
+          if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+        }
+      }
+      result(nil)
     case "getPushStorageDirectory":
       do {
         var directory = try FileManager.default.url(
@@ -79,10 +104,10 @@ public class PushKitIosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UN
 
   public func application(
     _ application: UIApplication,
-    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
+    didFinishLaunchingWithOptions launchOptions: [AnyHashable: Any]
   ) -> Bool {
     updateNotificationCenterDelegate()
-    if let remoteNotification = launchOptions?[.remoteNotification] as? [AnyHashable: Any] {
+    if let remoteNotification = launchOptions[UIApplication.LaunchOptionsKey.remoteNotification] as? [AnyHashable: Any] {
       launchTapPayload = buildTapEvent(from: remoteNotification, actionIdentifier: nil, launchedFromTerminated: true)
     }
     return true
@@ -94,6 +119,7 @@ public class PushKitIosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UN
   ) {
     let token = deviceToken.map { String(format: "%02x", $0) }.joined()
     apnsToken = token
+    tokenUpdatedAt = Int(Date().timeIntervalSince1970 * 1000)
     supportStatus = "supported"
     lastRegistrationError = nil
     let payload = buildTokenResult()
@@ -119,7 +145,14 @@ public class PushKitIosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UN
     willPresent notification: UNNotification,
     withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
   ) {
-    messageEvents.emit(buildMessage(from: notification.request.content.userInfo, wasForeground: true))
+    let remote = notification.request.trigger is UNPushNotificationTrigger
+    if managed && remote && (!active || !PushRecipient.matches(notification.request.content.userInfo, user: recipient)) {
+      completionHandler([])
+      return
+    }
+    if !managed || remote {
+      messageEvents.emit(buildMessage(from: notification.request.content.userInfo, wasForeground: true))
+    }
     if #available(iOS 14.0, *) {
       completionHandler([.banner, .list, .sound, .badge])
     } else {
@@ -132,6 +165,12 @@ public class PushKitIosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UN
     didReceive response: UNNotificationResponse,
     withCompletionHandler completionHandler: @escaping () -> Void
   ) {
+    // During a cold launch, Dart checks the restored account before routing.
+    if managed && (!(response.notification.request.trigger is UNPushNotificationTrigger) ||
+      (active && !PushRecipient.matches(response.notification.request.content.userInfo, user: recipient))) {
+      completionHandler()
+      return
+    }
     tapEvents.emit(
       buildTapEvent(
         from: response.notification.request.content.userInfo,
@@ -237,7 +276,7 @@ public class PushKitIosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UN
       "provider": "apns",
       "supportStatus": hasToken ? "supported" : supportStatus,
       "available": hasToken,
-      "lastUpdatedAt": Int(Date().timeIntervalSince1970 * 1000),
+      "lastUpdatedAt": tokenUpdatedAt,
       "errorCode": lastRegistrationError?["code"] as? String,
       "errorMessage": lastRegistrationError?["message"] as? String,
     ])
@@ -331,7 +370,13 @@ public class PushKitIosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UN
   private func stringify(_ userInfo: [AnyHashable: Any]) -> [String: String] {
     var payload: [String: String] = [:]
     for (key, value) in userInfo {
-      payload[String(describing: key)] = String(describing: value)
+      if JSONSerialization.isValidJSONObject(value),
+         let bytes = try? JSONSerialization.data(withJSONObject: value),
+         let text = String(data: bytes, encoding: .utf8) {
+        payload[String(describing: key)] = text
+      } else {
+        payload[String(describing: key)] = String(describing: value)
+      }
     }
     return payload
   }

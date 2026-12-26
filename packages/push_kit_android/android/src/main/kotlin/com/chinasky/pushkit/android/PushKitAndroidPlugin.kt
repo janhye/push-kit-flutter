@@ -99,6 +99,19 @@ class PushKitAndroidPlugin :
 
             "requestPermission" -> requestPermission(result)
             "getToken" -> getToken(result)
+            "updatePushPresentation" -> {
+                try {
+                    PushPresentation.update(
+                        applicationContext,
+                        call.argument<Boolean>("active") == true,
+                        call.argument<String>("user"),
+                        call.argument<Boolean>("clear") == true,
+                    )
+                    result.success(null)
+                } catch (_: Exception) {
+                    result.error("push_presentation_unavailable", "Cannot set notification policy.", null)
+                }
+            }
             "getPushStorageDirectory" -> {
                 try {
                     result.success(applicationContext.noBackupFilesDir.absolutePath)

@@ -1,3 +1,7 @@
+## 0.10.0
+
+- Gate SDK notifications against the managed session, remove old push notifications and hold a launch tap until Dart subscribes.
+
 ## 0.9.0
 
 - Report the installed package version and build number, and expose the private no-backup directory.

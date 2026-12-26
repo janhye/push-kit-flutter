@@ -14,7 +14,7 @@ import androidx.core.content.ContextCompat
 import com.google.firebase.messaging.RemoteMessage
 
 internal object PushNotificationHelper {
-    private const val channelId = "push_kit_default"
+    const val channelId = "push_kit_default"
     private const val channelName = "Push Notifications"
 
     fun buildRemoteMessagePayload(

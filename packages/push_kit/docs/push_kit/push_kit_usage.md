@@ -56,7 +56,11 @@
 - 配置 Push Service 的 `base_url / tenant_id / app_id / ingest token`
 - 决定前台消息怎么展示
 
-## 推荐接入方式
+## 使用账号推送
+
+服务端支持条件写入后，建议使用 [PushSession 托管会话](managed_sessions.md)。只需传入账号状态和后端配置。下文的手动登录、退出和旧接口说明适用于尚未启用 `session` 的应用。
+
+## 兼容旧接口的接入方式
 
 ### 步骤 1：依赖 package
 
